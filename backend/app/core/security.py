@@ -1,0 +1,116 @@
+import hashlib
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+
+from app.core.config import get_settings
+
+JWT_ALGORITHM = "HS256"
+JWT_ISSUER = "supportdesk"
+JWT_AUDIENCE = "supportdesk-api"
+ACCESS_TOKEN_TYPE = "access"
+
+_password_hasher = PasswordHasher()
+_DUMMY_HASH = _password_hasher.hash("timing-equaliser-not-a-real-password")
+
+
+def hash_password(password: str) -> str:
+    return _password_hasher.hash(password)
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    try:
+        return _password_hasher.verify(password_hash, password)
+    except (VerificationError, InvalidHashError):
+        return False
+
+
+def verify_dummy_password(password: str) -> None:
+    """Spend the same time as a real check so unknown users can't be detected by timing."""
+    verify_password(password, _DUMMY_HASH)
+
+
+def password_needs_rehash(password_hash: str) -> bool:
+    return _password_hasher.check_needs_rehash(password_hash)
+
+
+class InvalidTokenError(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class AccessTokenClaims:
+    user_id: uuid.UUID
+    tenant_id: uuid.UUID
+    role: str
+
+
+def create_access_token(
+    *, user_id: uuid.UUID, tenant_id: uuid.UUID, role: str, now: datetime | None = None
+) -> str:
+    settings = get_settings()
+    issued_at = now or datetime.now(UTC)
+    payload = {
+        "sub": str(user_id),
+        "tid": str(tenant_id),
+        "role": role,
+        "typ": ACCESS_TOKEN_TYPE,
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
+        "iat": issued_at,
+        "exp": issued_at + timedelta(seconds=settings.access_token_ttl_seconds),
+    }
+    return jwt.encode(payload, settings.secret_key.get_secret_value(), algorithm=JWT_ALGORITHM)
+
+
+def decode_access_token(token: str) -> AccessTokenClaims:
+    try:
+        payload = jwt.decode(
+            token,
+            get_settings().secret_key.get_secret_value(),
+            algorithms=[JWT_ALGORITHM],
+            audience=JWT_AUDIENCE,
+            issuer=JWT_ISSUER,
+            options={"require": ["exp", "iat", "sub", "tid", "typ", "role"]},
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise InvalidTokenError("expired") from exc
+    except jwt.PyJWTError as exc:
+        raise InvalidTokenError("invalid") from exc
+
+    if payload.get("typ") != ACCESS_TOKEN_TYPE:
+        raise InvalidTokenError("invalid")
+    try:
+        return AccessTokenClaims(
+            user_id=uuid.UUID(payload["sub"]),
+            tenant_id=uuid.UUID(payload["tid"]),
+            role=str(payload["role"]),
+        )
+    except (ValueError, TypeError) as exc:
+        raise InvalidTokenError("invalid") from exc
+
+
+def new_refresh_token(tenant_id: uuid.UUID) -> str:
+    """Opaque refresh token. The tenant prefix lets lookups filter by tenant_id."""
+    return f"{tenant_id}.{secrets.token_urlsafe(32)}"
+
+
+def parse_refresh_token(raw: str) -> uuid.UUID | None:
+    tenant_part, separator, secret_part = raw.partition(".")
+    if not separator or len(secret_part) < 32:
+        return None
+    try:
+        return uuid.UUID(tenant_part)
+    except ValueError:
+        return None
+
+
+def hash_refresh_token(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
