@@ -35,6 +35,21 @@ class ConflictError(ServiceError):
     default_detail = "Already exists"
 
 
+class LengthRequiredError(ServiceError):
+    status_code = 411
+    default_detail = "Content-Length is required"
+
+
+class PayloadTooLargeError(ServiceError):
+    status_code = 413
+    default_detail = "The upload is too large"
+
+
+class UnprocessableError(ServiceError):
+    status_code = 422
+    default_detail = "The request could not be processed"
+
+
 class RateLimitedError(ServiceError):
     status_code = 429
     default_detail = "Too many attempts. Try again later."

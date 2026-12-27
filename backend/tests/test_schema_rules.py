@@ -63,7 +63,6 @@ PENDING_SINGLE_COLUMN_LINKS = {
     ("action_requests", "approved_by"),
     ("action_requests", "order_item_id"),
     ("audit_logs", "actor_id"),
-    ("chunks", "document_id"),
     ("conversations", "customer_id"),
     ("feedback", "message_id"),
     ("llm_usage", "conversation_id"),
@@ -72,6 +71,7 @@ PENDING_SINGLE_COLUMN_LINKS = {
     ("tickets", "conversation_id"),
 }
 STORE_TABLES = {"products", "product_variants", "orders", "order_items"}
+KNOWLEDGE_TABLES = {"documents", "chunks"}
 
 
 def _links_between_tenant_tables():
@@ -96,9 +96,9 @@ def test_links_between_tenant_owned_tables_use_composite_tenant_keys() -> None:
     assert single_column == PENDING_SINGLE_COLUMN_LINKS
 
 
-def test_store_tables_only_link_through_composite_tenant_keys() -> None:
+def test_store_and_knowledge_tables_only_link_through_composite_tenant_keys() -> None:
     for table_name, constraint in _links_between_tenant_tables():
-        if table_name in STORE_TABLES:
+        if table_name in STORE_TABLES | KNOWLEDGE_TABLES:
             referred = constraint.referred_table.name
             columns = [element.parent.name for element in constraint.elements]
             assert columns[0] == "tenant_id" and len(columns) == 2, (

@@ -25,6 +25,7 @@ const NAV: Record<Role, { href: string; label: string }[]> = {
   admin: [
     { href: "/admin", label: "Overview" },
     { href: "/admin/agents", label: "Agents" },
+    { href: "/admin/documents", label: "Documents" },
     { href: "/agent", label: "Ticket queue" },
     { href: "/products", label: "Products" },
   ],

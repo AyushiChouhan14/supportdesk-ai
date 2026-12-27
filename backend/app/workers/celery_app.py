@@ -8,10 +8,13 @@ from app.core.logging import configure_logging
 
 settings = get_settings()
 
+DOCUMENTS_QUEUE = "documents"
+
 celery_app = Celery(
     "supportdesk",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
+    include=["app.workers.tasks"],
 )
 celery_app.conf.update(
     task_serializer="json",
@@ -19,6 +22,11 @@ celery_app.conf.update(
     result_serializer="json",
     enable_utc=True,
     timezone="UTC",
+    # Ingestion is slow and CPU-bound; don't let one worker hoard queued documents.
+    worker_prefetch_multiplier=1,
+    result_expires=24 * 60 * 60,
+    # Its own queue, so it can be scaled separately and never blocks quick tasks.
+    task_routes={"supportdesk.documents.ingest": {"queue": DOCUMENTS_QUEUE}},
 )
 
 

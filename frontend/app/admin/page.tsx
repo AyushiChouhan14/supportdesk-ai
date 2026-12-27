@@ -32,6 +32,22 @@ export default function AdminPage() {
             </Link>
           </CardContent>
         </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Knowledge base</CardTitle>
+            <CardDescription>
+              Upload policies and FAQs the assistant answers from.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Link
+              href="/admin/documents"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              Manage documents
+            </Link>
+          </CardContent>
+        </Card>
         <EmptyState
           title="No metrics yet"
           description="Conversation, ticket and refund metrics will appear once customers start chatting."

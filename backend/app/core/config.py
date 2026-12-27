@@ -1,7 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -27,7 +28,11 @@ class Settings(BaseSettings):
 
     secret_key: SecretStr
     cors_origins: str = "http://localhost:3000"
-    embedding_dimension: int = 1536
+
+    upload_dir: Path = Path("uploads")
+    embedding_provider: Literal["sentence-transformers", "fake"] = "sentence-transformers"
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    embedding_model_revision: str | None = None
 
     access_token_ttl_seconds: int = 15 * 60
     refresh_token_ttl_seconds: int = 14 * 24 * 60 * 60
@@ -53,6 +58,23 @@ class Settings(BaseSettings):
         if len(value.get_secret_value()) < 32:
             raise ValueError("SECRET_KEY must be at least 32 characters")
         return value
+
+    @field_validator("upload_dir")
+    @classmethod
+    def upload_dir_is_absolute(cls, value: Path) -> Path:
+        # API and worker run from different directories; anchor relative paths at the repo root.
+        return value if value.is_absolute() else ROOT_DIR / value
+
+    @field_validator("embedding_model_revision", mode="before")
+    @classmethod
+    def blank_revision_means_latest(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def fake_embeddings_not_in_production(self) -> "Settings":
+        if self.app_env == "production" and self.embedding_provider == "fake":
+            raise ValueError("EMBEDDING_PROVIDER=fake is for tests and local runs only")
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

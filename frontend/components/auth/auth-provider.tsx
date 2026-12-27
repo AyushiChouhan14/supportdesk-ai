@@ -41,5 +41,6 @@ export function useAuth() {
     signOut: manager.signOut,
     retry: manager.restore,
     request: manager.request,
+    requestNoContent: manager.requestNoContent,
   }
 }

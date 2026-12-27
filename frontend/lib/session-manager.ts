@@ -108,6 +108,15 @@ export class SessionManager {
     schema: z.ZodType<T>,
     init: RequestInit = {}
   ) => {
+    return parseJson(await this.authorized(path, init), schema)
+  }
+
+  /** Authenticated request for endpoints that answer 204 No Content. */
+  requestNoContent = async (path: string, init: RequestInit = {}) => {
+    await this.authorized(path, init)
+  }
+
+  private async authorized(path: string, init: RequestInit) {
     if (!this.accessToken && !(await this.refresh())) {
       throw new ApiError("Please sign in to continue.", 401)
     }
@@ -119,13 +128,16 @@ export class SessionManager {
       response = await this.send(path, init)
     }
     if (!response.ok) throw await errorFromResponse(response)
-    return parseJson(response, schema)
+    return response
   }
 
   private send(path: string, init: RequestInit) {
     const headers = new Headers(init.headers)
     headers.set("Accept", "application/json")
-    if (init.body !== undefined) headers.set("Content-Type", "application/json")
+    // The browser sets the multipart boundary for FormData itself.
+    if (init.body !== undefined && !(init.body instanceof FormData)) {
+      headers.set("Content-Type", "application/json")
+    }
     if (this.accessToken)
       headers.set("Authorization", `Bearer ${this.accessToken}`)
     return fetch(`/api${path}`, { ...init, headers, cache: "no-store" })

@@ -1,4 +1,7 @@
 import os
+import shutil
+import tempfile
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -41,6 +44,9 @@ if TEST_REDIS_URL in _non_test_redis:
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["REDIS_URL"] = TEST_REDIS_URL
 os.environ["APP_ENV"] = "test"
+# Tests never load the real model (CI doesn't install it) or write to the real uploads.
+os.environ["EMBEDDING_PROVIDER"] = "fake"
+os.environ["UPLOAD_DIR"] = tempfile.mkdtemp(prefix="supportdesk-test-uploads-")
 get_settings.cache_clear()
 
 import httpx
@@ -50,6 +56,7 @@ from alembic.config import Config
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_ingestion_enqueuer
 from app.core.redis import get_redis
 from app.db.session import engine, get_db
 from app.main import app
@@ -88,6 +95,12 @@ async def dispose_engine() -> AsyncIterator[None]:
     await engine.dispose()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def remove_test_uploads() -> Iterator[None]:
+    yield
+    shutil.rmtree(os.environ["UPLOAD_DIR"], ignore_errors=True)
+
+
 @pytest.fixture()
 async def db_session() -> AsyncIterator[AsyncSession]:
     async with engine.connect() as connection:
@@ -116,12 +129,24 @@ async def redis_client() -> AsyncIterator[Redis]:
 
 
 @pytest.fixture()
-async def client(db_session: AsyncSession, redis_client: Redis) -> AsyncIterator[httpx.AsyncClient]:
+def enqueued() -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Ingestion jobs the API asked for, as (tenant_id, document_id). Nothing reaches Celery."""
+    return []
+
+
+@pytest.fixture()
+async def client(
+    db_session: AsyncSession, redis_client: Redis, enqueued: list[tuple[uuid.UUID, uuid.UUID]]
+) -> AsyncIterator[httpx.AsyncClient]:
     async def override_get_db() -> AsyncIterator[AsyncSession]:
         yield db_session
 
+    def record(tenant_id: uuid.UUID, document_id: uuid.UUID) -> None:
+        enqueued.append((tenant_id, document_id))
+
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_redis] = lambda: redis_client
+    app.dependency_overrides[get_ingestion_enqueuer] = lambda: record
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as test_client:
         yield test_client

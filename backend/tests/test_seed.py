@@ -1,3 +1,4 @@
+import hashlib
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
@@ -5,12 +6,15 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
+from tests.documents_helpers import session_factory_for, upload_storage
 
 from app.core.config import get_settings
 from app.core.order_status import OrderStatus
 from app.core.security import verify_password
-from app.db.seed import SeedError, seed
-from app.models import Order, OrderItem, Product, ProductVariant, Tenant, User
+from app.db.seed import POLICIES, POLICY_DIR, SeedError, seed
+from app.llm.embeddings import FakeEmbedder
+from app.models import Document, Order, OrderItem, Product, ProductVariant, Tenant, User
+from app.services.ingestion import ingest_document
 
 TEST_PASSWORD = "test-only-password"
 DEMO_SLUGS = ("drapeo", "saanjh")
@@ -126,7 +130,7 @@ async def test_seed_is_idempotent(db_session) -> None:
     async def snapshot() -> dict[str, int]:
         return {
             model.__tablename__: await db_session.scalar(select(func.count()).select_from(model))
-            for model in (Tenant, User, Product, ProductVariant, Order, OrderItem)
+            for model in (Tenant, User, Product, ProductVariant, Order, OrderItem, Document)
         }
 
     first = await snapshot()
@@ -161,3 +165,87 @@ async def test_seed_requires_password_from_environment(db_session) -> None:
     with pytest.raises(SeedError, match="SEED_DEMO_PASSWORD"):
         await seed(db_session, seed_settings(seed_demo_password=None))
     assert await db_session.scalar(select(Tenant).where(Tenant.slug == "drapeo")) is None
+
+
+@pytest.mark.parametrize("slug", DEMO_SLUGS)
+async def test_seed_stores_policy_documents_per_tenant(db_session, slug) -> None:
+    await seed(db_session, seed_settings())
+    tenant = await db_session.scalar(select(Tenant).where(Tenant.slug == slug))
+    documents = (
+        await db_session.scalars(select(Document).where(Document.tenant_id == tenant.id))
+    ).all()
+
+    assert sorted(d.title for d in documents) == sorted(title for title, _ in POLICIES)
+    storage = upload_storage()
+    for document in documents:
+        assert document.status == "queued"
+        assert document.kind == "markdown"
+        assert document.storage_key.startswith(f"{tenant.id}/")
+        data = storage.read(document.storage_key)
+        assert hashlib.sha256(data).hexdigest() == document.content_hash
+        assert document.size_bytes == len(data)
+
+
+def test_seeded_policies_match_the_spec() -> None:
+    returns = (POLICY_DIR / "return-policy.md").read_text()
+    refunds = (POLICY_DIR / "refund-policy.md").read_text()
+    assert "within 14 days of delivery" in returns
+    assert "Innerwear is not returnable" in returns
+    assert "only possible if the new size is in stock" in returns
+    assert "Every refund needs approval from a support agent" in refunds
+    assert "can't approve or issue a refund" in refunds
+    shipping = (POLICY_DIR / "shipping-policy.md").read_text()
+    for stage in ("Placed", "Packed", "Shipped", "Out for delivery", "Delivered"):
+        assert stage in shipping
+    sizes = (POLICY_DIR / "size-guide.md").read_text()
+    for size in ("XS", "XL", "28", "34", "Free size", "UK size"):
+        assert size.lower() in sizes.lower()
+
+
+async def test_seed_enqueues_new_policies_once(db_session) -> None:
+    enqueued: list[tuple] = []
+
+    assert await seed(db_session, seed_settings(), enqueue=lambda t, d: enqueued.append((t, d)))
+    assert len(enqueued) == len(DEMO_SLUGS) * len(POLICIES)
+
+    enqueued.clear()
+    assert (
+        await seed(db_session, seed_settings(), enqueue=lambda t, d: enqueued.append((t, d)))
+        is False
+    )
+    assert enqueued == []
+
+
+async def test_seed_marks_policies_failed_when_the_queue_is_down(db_session) -> None:
+    def broken(tenant_id, document_id):
+        raise ConnectionError("broker down")
+
+    await seed(db_session, seed_settings(), enqueue=broken)
+
+    statuses = set(await db_session.scalars(select(Document.status)))
+    assert statuses == {"failed"}
+
+
+async def test_seed_restores_a_missing_policy_file(db_session) -> None:
+    await seed(db_session, seed_settings())
+    document = await db_session.scalar(select(Document).limit(1))
+    storage = upload_storage()
+    storage.delete(document.storage_key)
+
+    assert await seed(db_session, seed_settings()) is False
+    assert storage.exists(document.storage_key)
+
+
+async def test_seeded_policies_ingest_with_the_fake_embedder(db_session) -> None:
+    await seed(db_session, seed_settings())
+    documents = (await db_session.scalars(select(Document))).all()
+    for document in documents:
+        result = await ingest_document(
+            session_factory_for(db_session),
+            upload_storage(),
+            FakeEmbedder(),
+            document.tenant_id,
+            document.id,
+        )
+        assert result.outcome == "ready", document.title
+        assert result.chunk_count >= 3

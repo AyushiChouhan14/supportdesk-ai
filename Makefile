@@ -2,6 +2,8 @@ PYTHON ?= python3.12
 VENV := backend/.venv
 BIN := $(abspath $(VENV)/bin)
 COMPOSE := docker compose
+# Each worker process loads its own copy of the embedding model (about 0.5 GB).
+WORKER := $(BIN)/celery -A app.workers.celery_app worker --loglevel=INFO -Q celery,documents --concurrency 2
 
 .PHONY: env install up down wait-db dev worker test test-backend test-frontend lint build migrate seed
 
@@ -11,7 +13,7 @@ env:
 install:
 	$(PYTHON) -m venv $(VENV)
 	$(BIN)/pip install --upgrade pip
-	$(BIN)/pip install -e "./backend/[dev]"
+	$(BIN)/pip install -e "./backend/[dev,embeddings]"
 	cd frontend && npm ci
 	cd frontend && npx playwright install chromium
 
@@ -29,12 +31,12 @@ wait-db: up
 dev: wait-db migrate
 	@trap 'kill 0' INT TERM; \
 	(cd backend && $(BIN)/uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) & \
-	(cd backend && $(BIN)/celery -A app.workers.celery_app worker --loglevel=INFO) & \
+	(cd backend && $(WORKER)) & \
 	(cd frontend && npm run dev) & \
 	wait
 
 worker:
-	cd backend && $(BIN)/celery -A app.workers.celery_app worker --loglevel=INFO
+	cd backend && $(WORKER)
 
 test: test-backend test-frontend
 

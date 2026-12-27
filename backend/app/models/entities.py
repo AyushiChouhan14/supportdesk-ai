@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
@@ -18,11 +19,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.config import get_settings
+from app.core.documents import MAX_UPLOAD_BYTES, DocumentKind, DocumentStatus
 from app.core.order_status import OrderStatus
 from app.db.base import Base
-
-EMBEDDING_DIMENSION = get_settings().embedding_dimension
+from app.llm.embeddings import EMBEDDING_DIMENSION
 
 
 class Tenant(Base):
@@ -225,38 +225,83 @@ class OrderItem(Base):
     variant: Mapped[ProductVariant] = relationship(viewonly=True)
 
 
+def _sql_values(values: type[StrEnum]) -> str:
+    return ", ".join(f"'{value.value}'" for value in values)
+
+
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_documents_tenant_id_id"),
+        UniqueConstraint("tenant_id", "content_hash", name="uq_documents_tenant_content_hash"),
+        CheckConstraint(f"status IN ({_sql_values(DocumentStatus)})", name="ck_documents_status"),
+        CheckConstraint(f"kind IN ({_sql_values(DocumentKind)})", name="ck_documents_kind"),
+        CheckConstraint(
+            f"size_bytes > 0 AND size_bytes <= {MAX_UPLOAD_BYTES}", name="ck_documents_size"
+        ),
+        CheckConstraint("attempts >= 0 AND chunk_count >= 0", name="ck_documents_counters"),
+        Index("ix_documents_tenant_created", "tenant_id", "created_at"),
+    )
+    # Fetch server-set timestamps with RETURNING, so async code never lazy-loads them.
+    __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=DocumentStatus.QUEUED.value
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    chunks: Mapped[list["Chunk"]] = relationship(back_populates="document")
+    chunks: Mapped[list["Chunk"]] = relationship(
+        back_populates="document",
+        order_by="Chunk.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class Chunk(Base):
     __tablename__ = "chunks"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "document_id"],
+            ["documents.tenant_id", "documents.id"],
+            ondelete="CASCADE",
+            name="fk_chunks_tenant_document",
+        ),
+        UniqueConstraint("document_id", "position", name="uq_chunks_document_position"),
+        CheckConstraint("token_count > 0", name="ck_chunks_token_count_positive"),
+        # No ANN (HNSW) index on purpose: one index shared by all tenants loses recall when
+        # results are filtered by tenant, and degrades badly on repetitive uploads. Exact
+        # search over one tenant's chunks is fast at this scale (see README).
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    document_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("documents.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    heading: Mapped[str | None] = mapped_column(Text, nullable=True)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    embedding: Mapped[list[float] | None] = mapped_column(
-        Vector(EMBEDDING_DIMENSION), nullable=True
-    )
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSION), nullable=False)
 
     document: Mapped[Document] = relationship(back_populates="chunks")
 

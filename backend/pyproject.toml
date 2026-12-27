@@ -18,13 +18,21 @@ dependencies = [
   "psycopg[binary]==3.3.11",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
+  "pypdf==7.4.2",
   "python-json-logger==4.2.0",
+  "python-multipart==0.0.37",
   "redis==8.2.1",
   "sqlalchemy[asyncio]==2.1.10",
   "uvicorn[standard]==0.58.0",
 ]
 
 [project.optional-dependencies]
+# Real embedding model for the Celery worker. Not installed in CI: tests use a fake embedder.
+embeddings = [
+  "sentence-transformers==6.3.0",
+  "torch==2.16.0",
+  "transformers==5.27.1",
+]
 dev = [
   "httpx==0.29.0",
   "pytest==9.2.0",
@@ -34,6 +42,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+"app.db" = ["policies/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

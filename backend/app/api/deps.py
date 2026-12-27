@@ -11,9 +11,11 @@ from app.core.errors import AuthenticationError, PermissionDeniedError
 from app.core.redis import get_redis
 from app.core.roles import Role
 from app.core.security import InvalidTokenError, decode_access_token
+from app.core.storage import LocalFileStorage, get_storage
 from app.db.session import get_db
 from app.models import User
 from app.repositories import users
+from app.services.documents import Enqueue
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 RedisClient = Annotated[Redis, Depends(get_redis)]
@@ -54,6 +56,19 @@ def require_roles(*roles: Role) -> Callable[[User], Awaitable[User]]:
 
     return dependency
 
+
+def get_document_storage(settings: AppSettings) -> LocalFileStorage:
+    return get_storage(settings)
+
+
+def get_ingestion_enqueuer() -> Enqueue:
+    from app.workers.tasks import enqueue_ingestion
+
+    return enqueue_ingestion
+
+
+DocumentStorage = Annotated[LocalFileStorage, Depends(get_document_storage)]
+IngestionEnqueuer = Annotated[Enqueue, Depends(get_ingestion_enqueuer)]
 
 CustomerUser = Annotated[User, Depends(require_roles(Role.CUSTOMER))]
 AgentUser = Annotated[User, Depends(require_roles(Role.AGENT, Role.ADMIN))]

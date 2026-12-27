@@ -1,24 +1,32 @@
 import asyncio
 import hashlib
 import secrets
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings, get_settings
+from app.core.documents import DocumentKind, DocumentStatus
 from app.core.order_status import FULFILMENT_STEPS, OrderStatus
 from app.core.roles import Role
 from app.core.security import hash_password
+from app.core.storage import LocalFileStorage, get_storage
 from app.models import Document, Order, OrderItem, Product, ProductVariant, Tenant, User
+from app.services.documents import Enqueue, enqueue_or_mark_failed
 
-RETURN_POLICY = """Returns allowed within 14 days of delivery.
-Innerwear is not returnable.
-Exchange needs the new size in stock.
-Every refund needs agent approval.
-"""
+POLICY_DIR = Path(__file__).parent / "policies"
+# (title, file in POLICY_DIR). Every tenant gets the same demo policies.
+POLICIES = (
+    ("Return and exchange policy", "return-policy.md"),
+    ("Refund policy", "refund-policy.md"),
+    ("Shipping policy", "shipping-policy.md"),
+    ("Size guide", "size-guide.md"),
+)
 
 
 class SeedError(RuntimeError):
@@ -207,11 +215,19 @@ def _order_times(spec: OrderSeed, now: datetime) -> dict[str, datetime]:
 
 
 class _Seeder:
-    def __init__(self, session: AsyncSession, password_hash: str, now: datetime) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        storage: LocalFileStorage,
+        password_hash: str,
+        now: datetime,
+    ) -> None:
         self.session = session
+        self.storage = storage
         self.password_hash = password_hash
         self.now = now
         self.created = 0
+        self.new_documents: list[Document] = []
 
     def add(self, *rows: object) -> None:
         self.session.add_all(rows)
@@ -316,28 +332,53 @@ class _Seeder:
             self.add(order, *items)
         await self.session.flush()
 
-    async def return_policy(self, tenant: Tenant) -> None:
-        existing = await self.session.scalar(
-            select(Document).where(
-                Document.tenant_id == tenant.id, Document.title == "Return policy"
+    async def policies(self, tenant: Tenant) -> None:
+        existing = {
+            document.content_hash: document
+            for document in await self.session.scalars(
+                select(Document).where(Document.tenant_id == tenant.id)
             )
-        )
-        if existing is None:
-            self.add(
-                Document(
-                    tenant_id=tenant.id,
-                    title="Return policy",
-                    status="pending",
-                    content_hash=hashlib.sha256(RETURN_POLICY.encode()).hexdigest(),
-                )
+        }
+        for title, filename in POLICIES:
+            data = (POLICY_DIR / filename).read_bytes()
+            content_hash = hashlib.sha256(data).hexdigest()
+            document = existing.get(content_hash)
+            if document is not None:
+                # The database survived but the uploads folder didn't: restore the file.
+                if not self.storage.exists(document.storage_key):
+                    self.storage.save(document.storage_key, data)
+                continue
+            document_id = uuid.uuid4()
+            key = self.storage.key_for(tenant.id, document_id, "md")
+            self.storage.save(key, data)
+            document = Document(
+                id=document_id,
+                tenant_id=tenant.id,
+                title=title,
+                filename=filename,
+                kind=DocumentKind.MARKDOWN.value,
+                size_bytes=len(data),
+                content_hash=content_hash,
+                storage_key=key,
+                status=DocumentStatus.QUEUED.value,
             )
+            self.add(document)
+            self.new_documents.append(document)
 
 
-async def seed(session: AsyncSession, settings: Settings) -> bool:
+async def seed(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    storage: LocalFileStorage | None = None,
+    enqueue: Enqueue | None = None,
+) -> bool:
     """Create or complete the demo tenants. Returns False if nothing was missing.
 
-    Rows are matched by natural keys (tenant slug, email, SKU, order number), so running
-    it again never duplicates data or changes rows that already exist.
+    Rows are matched by natural keys (tenant slug, email, SKU, order number, policy content
+    hash), so running it again never duplicates data or changes rows that already exist.
+    New policy documents are queued for ingestion with ``enqueue`` after commit; without
+    it they stay queued.
     """
     if settings.app_env == "production":
         raise SeedError("Refusing to seed demo data when APP_ENV=production")
@@ -345,7 +386,10 @@ async def seed(session: AsyncSession, settings: Settings) -> bool:
         raise SeedError("SEED_DEMO_PASSWORD must be set to seed demo users")
 
     seeder = _Seeder(
-        session, hash_password(settings.seed_demo_password.get_secret_value()), datetime.now(UTC)
+        session,
+        storage or get_storage(settings),
+        hash_password(settings.seed_demo_password.get_secret_value()),
+        datetime.now(UTC),
     )
     for spec in TENANTS:
         tenant = await seeder.tenant(spec)
@@ -357,22 +401,29 @@ async def seed(session: AsyncSession, settings: Settings) -> bool:
         ]
         products = await seeder.catalog(tenant, spec)
         await seeder.orders(tenant, spec, customers, products)
-        await seeder.return_policy(tenant)
+        await seeder.policies(tenant)
     await session.commit()
+    if enqueue is not None:
+        for document in seeder.new_documents:
+            await enqueue_or_mark_failed(session, enqueue, document)
     return seeder.created > 0
 
 
 async def main() -> None:
     from app.db.session import SessionLocal, engine
+    from app.workers.tasks import enqueue_ingestion
 
     try:
         async with SessionLocal() as session:
-            created = await seed(session, get_settings())
+            created = await seed(session, get_settings(), enqueue=enqueue_ingestion)
     finally:
         await engine.dispose()
     if created:
         names = ", ".join(spec.slug for spec in TENANTS)
-        print(f"Seeded demo tenants ({names}): users, catalog, orders and return policy")
+        print(
+            f"Seeded demo tenants ({names}): users, catalog, orders and policy documents. "
+            "Run the Celery worker to process the documents."
+        )
     else:
         print("Seed skipped: demo tenants are already complete")
 
