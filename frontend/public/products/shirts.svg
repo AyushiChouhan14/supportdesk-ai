@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="Shirt placeholder">
+  <rect width="400" height="500" fill="#f3eff2"/>
+  <path d="M145 100 L180 88 L200 112 L220 88 L255 100 L310 150 L285 182 L265 166 L265 380 L135 380 L135 166 L115 182 L90 150 Z" fill="#7a3b6a" fill-opacity="0.16" stroke="#7a3b6a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M200 112 L200 380" stroke="#7a3b6a" stroke-width="3"/>
+  <circle cx="212" cy="160" r="4" fill="#7a3b6a"/>
+  <circle cx="212" cy="220" r="4" fill="#7a3b6a"/>
+  <circle cx="212" cy="280" r="4" fill="#7a3b6a"/>
+  <text x="200" y="458" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="22" fill="#5b2a4f">Shirts</text>
+</svg>

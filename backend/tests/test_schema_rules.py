@@ -57,6 +57,58 @@ def test_refresh_tokens_cannot_point_at_another_tenants_user() -> None:
         )
 
 
+# Single-column links between tenant-owned tables that belong to later phases. Each phase
+# converts its own tables to composite (tenant_id, x_id) keys and removes them from this set.
+PENDING_SINGLE_COLUMN_LINKS = {
+    ("action_requests", "approved_by"),
+    ("action_requests", "order_item_id"),
+    ("audit_logs", "actor_id"),
+    ("chunks", "document_id"),
+    ("conversations", "customer_id"),
+    ("feedback", "message_id"),
+    ("llm_usage", "conversation_id"),
+    ("messages", "conversation_id"),
+    ("tickets", "assigned_to"),
+    ("tickets", "conversation_id"),
+}
+STORE_TABLES = {"products", "product_variants", "orders", "order_items"}
+
+
+def _links_between_tenant_tables():
+    for table in Base.metadata.sorted_tables:
+        for constraint in table.foreign_key_constraints:
+            if constraint.referred_table.name == "tenants":
+                continue
+            yield table.name, constraint
+
+
+def test_links_between_tenant_owned_tables_use_composite_tenant_keys() -> None:
+    single_column = set()
+    for table_name, constraint in _links_between_tenant_tables():
+        if table_name == constraint.referred_table.name:
+            continue  # self-references such as refresh_tokens.replaced_by_id
+        pairs = {(element.parent.name, element.column.name) for element in constraint.elements}
+        if ("tenant_id", "tenant_id") in pairs:
+            assert len(pairs) == 2, f"{table_name}: {pairs}"
+            continue
+        assert len(pairs) == 1
+        single_column.add((table_name, next(iter(pairs))[0]))
+    assert single_column == PENDING_SINGLE_COLUMN_LINKS
+
+
+def test_store_tables_only_link_through_composite_tenant_keys() -> None:
+    for table_name, constraint in _links_between_tenant_tables():
+        if table_name in STORE_TABLES:
+            referred = constraint.referred_table.name
+            columns = [element.parent.name for element in constraint.elements]
+            assert columns[0] == "tenant_id" and len(columns) == 2, (
+                f"{table_name} -> {referred} must use a (tenant_id, x_id) key"
+            )
+            # No second, single-column FK on the same column that could bypass the tenant.
+            for fk in Base.metadata.tables[table_name].c[columns[1]].foreign_keys:
+                assert len(fk.constraint.elements) == 2, f"{table_name}.{columns[1]}"
+
+
 def test_money_is_stored_as_integer_paise() -> None:
     for table in Base.metadata.sorted_tables:
         for column in table.columns:

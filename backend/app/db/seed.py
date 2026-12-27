@@ -1,22 +1,18 @@
 import asyncio
 import hashlib
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings, get_settings
+from app.core.order_status import FULFILMENT_STEPS, OrderStatus
+from app.core.roles import Role
 from app.core.security import hash_password
-from app.models import (
-    Document,
-    Order,
-    OrderItem,
-    Product,
-    ProductVariant,
-    Tenant,
-    User,
-)
+from app.models import Document, Order, OrderItem, Product, ProductVariant, Tenant, User
 
 RETURN_POLICY = """Returns allowed within 14 days of delivery.
 Innerwear is not returnable.
@@ -29,100 +25,341 @@ class SeedError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class TenantSeed:
+    name: str
+    slug: str
+    sku_prefix: str
+    email_domain: str
+    price_percent: int
+
+
+TENANTS = (
+    TenantSeed("Drapeo", "drapeo", "DRP", "drapeo.demo", 100),
+    TenantSeed("Saanjh Studio", "saanjh", "SNJ", "saanjh.demo", 110),
+)
+
+CUSTOMER_LOCAL_PARTS = ("customer", "customer2", "customer3")
+
+SIZES = {
+    "kurtas": ("S", "M", "L", "XL"),
+    "shirts": ("S", "M", "L", "XL"),
+    "t-shirts": ("S", "M", "L", "XL"),
+    "jeans": ("28", "30", "32", "34"),
+    "dresses": ("XS", "S", "M", "L"),
+    "sarees": ("Free size",),
+    "footwear": ("6", "7", "8", "9"),
+    "innerwear": ("S", "M", "L"),
+    "accessories": ("One size",),
+}
+
+
+@dataclass(frozen=True)
+class ProductSeed:
+    key: str
+    name: str
+    category: str
+    price_rupees: int
+    colours: tuple[str, ...]
+    description: str
+
+
+# fmt: off
+CATALOG = (
+    ProductSeed("kurta-straight", "Cotton Straight Kurta", "kurtas", 1499, ("Indigo", "Ivory"),
+                "Breathable cotton kurta with a straight cut and side slits."),
+    ProductSeed("kurta-chikankari", "Chikankari Kurta", "kurtas", 2499, ("White",),
+                "Hand-embroidered chikankari on soft mulmul cotton."),
+    ProductSeed("kurta-linen", "Linen Short Kurta", "kurtas", 1799, ("Sage", "Sand"),
+                "Short linen kurta that pairs with jeans or chinos."),
+    ProductSeed("kurta-aline", "Printed A-line Kurta", "kurtas", 1299, ("Rust",),
+                "Block-printed A-line kurta with three-quarter sleeves."),
+    ProductSeed("shirt-oxford", "Oxford Cotton Shirt", "shirts", 1599, ("Sky", "White"),
+                "Button-down oxford shirt in a regular fit."),
+    ProductSeed("shirt-resort", "Linen Resort Shirt", "shirts", 1899, ("Olive",),
+                "Camp-collar linen shirt for warm days."),
+    ProductSeed("shirt-striped", "Striped Formal Shirt", "shirts", 1399, ("Navy stripe",),
+                "Crisp poplin shirt with fine stripes."),
+    ProductSeed("shirt-denim", "Denim Overshirt", "shirts", 2199, ("Mid blue",),
+                "Midweight denim overshirt with two chest pockets."),
+    ProductSeed("tee-crew", "Classic Crew Tee", "t-shirts", 599, ("Black", "White", "Grey"),
+                "Everyday combed-cotton crew-neck tee."),
+    ProductSeed("tee-polo", "Pique Polo", "t-shirts", 899, ("Navy",),
+                "Cotton pique polo with a ribbed collar."),
+    ProductSeed("tee-graphic", "Oversized Graphic Tee", "t-shirts", 799, ("Off-white",),
+                "Relaxed drop-shoulder tee with a screen-printed graphic."),
+    ProductSeed("tee-henley", "Henley Tee", "t-shirts", 699, ("Charcoal",),
+                "Long-sleeve henley in slub cotton."),
+    ProductSeed("jeans-slim", "Slim Fit Jeans", "jeans", 1999, ("Dark wash",),
+                "Stretch denim with a slim, tapered leg."),
+    ProductSeed("jeans-straight", "Relaxed Straight Jeans", "jeans", 2199, ("Light wash",),
+                "Rigid denim with a relaxed straight leg."),
+    ProductSeed("jeans-mom", "High-rise Mom Jeans", "jeans", 2299, ("Mid wash",),
+                "High-rise jeans with a tapered ankle."),
+    ProductSeed("dress-midi", "Tiered Midi Dress", "dresses", 2499, ("Mustard", "Teal"),
+                "Flowing tiered midi in printed viscose."),
+    ProductSeed("dress-wrap", "Wrap Dress", "dresses", 2199, ("Plum",),
+                "Wrap dress with a tie waist and flutter sleeves."),
+    ProductSeed("dress-shirt", "Shirt Dress", "dresses", 1999, ("Chambray",),
+                "Belted cotton shirt dress that falls below the knee."),
+    ProductSeed("saree-handloom", "Handloom Cotton Saree", "sarees", 3499, ("Red", "Mustard"),
+                "Handwoven cotton saree with a contrast border, blouse piece included."),
+    ProductSeed("saree-chanderi", "Chanderi Silk Saree", "sarees", 5999, ("Gold",),
+                "Lightweight chanderi silk with zari buttis."),
+    ProductSeed("saree-georgette", "Printed Georgette Saree", "sarees", 2799, ("Teal",),
+                "Fluid georgette saree with an all-over floral print."),
+    ProductSeed("shoe-kolhapuri", "Leather Kolhapuri Sandals", "footwear", 1499, ("Tan",),
+                "Handcrafted leather kolhapuris with a cushioned footbed."),
+    ProductSeed("shoe-sneaker", "Canvas Sneakers", "footwear", 1799, ("White", "Black"),
+                "Low-top canvas sneakers with a vulcanised sole."),
+    ProductSeed("shoe-mules", "Block Heel Mules", "footwear", 2199, ("Nude",),
+                "Square-toe mules on a 5 cm block heel."),
+    ProductSeed("inner-briefs", "Everyday Cotton Briefs (Pack of 3)", "innerwear", 499,
+                ("Assorted",), "Soft cotton briefs with a covered waistband."),
+    ProductSeed("inner-bra", "Seamless T-shirt Bra", "innerwear", 799, ("Black", "Nude"),
+                "Lightly padded seamless bra that disappears under tees."),
+    ProductSeed("inner-boxers", "Cotton Boxer Shorts", "innerwear", 599, ("Checks",),
+                "Woven cotton boxers with an elastic waist."),
+    ProductSeed("acc-tote", "Jute Tote Bag", "accessories", 899, ("Natural",),
+                "Sturdy jute tote with cotton handles and an inner pocket."),
+    ProductSeed("acc-pocket-square", "Silk Pocket Square", "accessories", 499, ("Paisley",),
+                "Hand-rolled silk pocket square."),
+    ProductSeed("acc-belt", "Woven Leather Belt", "accessories", 999, ("Brown",),
+                "Braided leather belt with a brushed buckle."),
+)
+# fmt: on
+
+# These products start with every variant out of stock, so the grid shows that state.
+SOLD_OUT = {"shirt-denim", "saree-chanderi"}
+
+# Hours after the order was placed at which each fulfilment step happens.
+STEP_OFFSET_HOURS = {
+    OrderStatus.PLACED: 0,
+    OrderStatus.PACKED: 8,
+    OrderStatus.SHIPPED: 26,
+    OrderStatus.OUT_FOR_DELIVERY: 74,
+    OrderStatus.DELIVERED: 82,
+}
+
+
+@dataclass(frozen=True)
+class OrderSeed:
+    customer: int
+    status: OrderStatus
+    # Days before now that the latest step happened (delivery, cancellation or current step).
+    days_ago: float
+    items: tuple[tuple[str, int, int], ...]  # (product key, variant index, quantity)
+    cancelled_after: OrderStatus = OrderStatus.PLACED
+
+
+D, C = OrderStatus.DELIVERED, OrderStatus.CANCELLED
+ORDERS = (
+    OrderSeed(0, D, 5, (("kurta-straight", 1, 1), ("inner-briefs", 1, 1))),
+    OrderSeed(0, D, 30, (("jeans-slim", 2, 1),)),
+    OrderSeed(0, D, 13, (("dress-midi", 2, 1),)),
+    OrderSeed(0, D, 15, (("shoe-sneaker", 1, 1), ("tee-crew", 1, 2))),
+    OrderSeed(0, OrderStatus.SHIPPED, 1, (("shirt-oxford", 2, 1),)),
+    OrderSeed(0, OrderStatus.OUT_FOR_DELIVERY, 0.25, (("acc-tote", 0, 1),)),
+    OrderSeed(0, OrderStatus.PLACED, 0.1, (("saree-handloom", 0, 1),)),
+    OrderSeed(0, C, 10, (("tee-graphic", 1, 1),)),
+    OrderSeed(1, D, 5, (("shirt-resort", 1, 1),)),
+    OrderSeed(1, D, 30, (("saree-georgette", 0, 1), ("acc-pocket-square", 0, 2))),
+    OrderSeed(1, D, 2, (("inner-bra", 1, 1),)),
+    OrderSeed(1, OrderStatus.PACKED, 0.3, (("kurta-linen", 2, 1),)),
+    OrderSeed(1, OrderStatus.SHIPPED, 2, (("jeans-straight", 1, 1),)),
+    OrderSeed(1, C, 3, (("dress-wrap", 1, 1),), cancelled_after=OrderStatus.PACKED),
+    OrderSeed(1, OrderStatus.PLACED, 0.05, (("tee-polo", 2, 1), ("acc-belt", 0, 1))),
+    OrderSeed(2, D, 5, (("shoe-kolhapuri", 2, 1),)),
+    OrderSeed(2, D, 30, (("kurta-chikankari", 1, 1),)),
+    OrderSeed(2, D, 45, (("inner-boxers", 1, 3),)),
+    OrderSeed(2, OrderStatus.OUT_FOR_DELIVERY, 0.2, (("tee-henley", 1, 1),)),
+    OrderSeed(2, OrderStatus.PACKED, 0.5, (("shoe-mules", 1, 1),)),
+)
+
+
+def _price_paise(product: ProductSeed, tenant: TenantSeed) -> int:
+    """Scales the base price for the tenant and rounds to a price ending in 99 rupees."""
+    rupees = product.price_rupees * tenant.price_percent // 100
+    return (rupees // 100 * 100 + 99) * 100
+
+
+def _stock(product_index: int, variant_index: int, key: str) -> int:
+    if key in SOLD_OUT:
+        return 0
+    stock = (product_index * 7 + variant_index * 5) % 13
+    return 0 if stock == 4 else stock + 1
+
+
+def _order_times(spec: OrderSeed, now: datetime) -> dict[str, datetime]:
+    latest_at = now - timedelta(days=spec.days_ago)
+    if spec.status is OrderStatus.CANCELLED:
+        last_reached, cancelled_delay = spec.cancelled_after, timedelta(hours=4)
+    else:
+        last_reached, cancelled_delay = spec.status, timedelta(0)
+    placed_at = latest_at - cancelled_delay - timedelta(hours=STEP_OFFSET_HOURS[last_reached])
+    times = {
+        f"{step.value}_at": placed_at + timedelta(hours=STEP_OFFSET_HOURS[step])
+        for step in FULFILMENT_STEPS[: FULFILMENT_STEPS.index(last_reached) + 1]
+    }
+    if spec.status is OrderStatus.CANCELLED:
+        times["cancelled_at"] = latest_at
+    return times
+
+
+class _Seeder:
+    def __init__(self, session: AsyncSession, password_hash: str, now: datetime) -> None:
+        self.session = session
+        self.password_hash = password_hash
+        self.now = now
+        self.created = 0
+
+    def add(self, *rows: object) -> None:
+        self.session.add_all(rows)
+        self.created += len(rows)
+
+    async def tenant(self, spec: TenantSeed) -> Tenant:
+        tenant = await self.session.scalar(select(Tenant).where(Tenant.slug == spec.slug))
+        if tenant is None:
+            tenant = Tenant(name=spec.name, slug=spec.slug, widget_key=secrets.token_urlsafe(24))
+            self.add(tenant)
+            await self.session.flush()
+        return tenant
+
+    async def user(self, tenant: Tenant, email: str, role: Role) -> User:
+        user = await self.session.scalar(
+            select(User).where(User.tenant_id == tenant.id, User.email == email)
+        )
+        if user is None:
+            user = User(
+                tenant_id=tenant.id, email=email, password_hash=self.password_hash, role=role.value
+            )
+            self.add(user)
+            await self.session.flush()
+        elif user.role != role.value:
+            raise SeedError(f"{email} already exists with role {user.role}, expected {role.value}")
+        return user
+
+    async def catalog(self, tenant: Tenant, spec: TenantSeed) -> dict[str, Product]:
+        existing = {
+            product.sku: product
+            for product in await self.session.scalars(
+                select(Product)
+                .where(Product.tenant_id == tenant.id)
+                .options(selectinload(Product.variants))
+            )
+        }
+        by_key: dict[str, Product] = {}
+        for index, item in enumerate(CATALOG):
+            sku = f"{spec.sku_prefix}-{item.key.upper()}"
+            product = existing.get(sku)
+            if product is None:
+                product = Product(
+                    tenant_id=tenant.id,
+                    sku=sku,
+                    name=item.name,
+                    category=item.category,
+                    description=item.description,
+                    image_url=f"/products/{item.category}.svg",
+                    price_paise=_price_paise(item, spec),
+                )
+                product.variants = [
+                    ProductVariant(
+                        tenant_id=tenant.id,
+                        size=size,
+                        colour=colour,
+                        stock=_stock(index, position, item.key),
+                        position=position,
+                    )
+                    for position, (colour, size) in enumerate(
+                        (colour, size) for colour in item.colours for size in SIZES[item.category]
+                    )
+                ]
+                self.add(product, *product.variants)
+            by_key[item.key] = product
+        await self.session.flush()
+        return by_key
+
+    async def orders(
+        self, tenant: Tenant, spec: TenantSeed, customers: list[User], products: dict[str, Product]
+    ) -> None:
+        numbers = set(
+            await self.session.scalars(
+                select(Order.order_number).where(Order.tenant_id == tenant.id)
+            )
+        )
+        for index, order_spec in enumerate(ORDERS):
+            number = f"{spec.sku_prefix}-{10001 + index}"
+            if number in numbers:
+                continue
+            items = []
+            for position, (key, variant_index, quantity) in enumerate(order_spec.items):
+                product = products[key]
+                variant = product.variants[variant_index % len(product.variants)]
+                items.append(
+                    OrderItem(
+                        tenant_id=tenant.id,
+                        variant_id=variant.id,
+                        quantity=quantity,
+                        price_paise=product.price_paise,
+                        position=position,
+                    )
+                )
+            order = Order(
+                tenant_id=tenant.id,
+                customer_id=customers[order_spec.customer].id,
+                order_number=number,
+                status=order_spec.status.value,
+                total_paise=sum(item.price_paise * item.quantity for item in items),
+                **_order_times(order_spec, self.now),
+            )
+            order.items = items
+            self.add(order, *items)
+        await self.session.flush()
+
+    async def return_policy(self, tenant: Tenant) -> None:
+        existing = await self.session.scalar(
+            select(Document).where(
+                Document.tenant_id == tenant.id, Document.title == "Return policy"
+            )
+        )
+        if existing is None:
+            self.add(
+                Document(
+                    tenant_id=tenant.id,
+                    title="Return policy",
+                    status="pending",
+                    content_hash=hashlib.sha256(RETURN_POLICY.encode()).hexdigest(),
+                )
+            )
+
+
 async def seed(session: AsyncSession, settings: Settings) -> bool:
-    """Create the Drapeo demo tenant. Returns False if it already exists."""
+    """Create or complete the demo tenants. Returns False if nothing was missing.
+
+    Rows are matched by natural keys (tenant slug, email, SKU, order number), so running
+    it again never duplicates data or changes rows that already exist.
+    """
     if settings.app_env == "production":
         raise SeedError("Refusing to seed demo data when APP_ENV=production")
     if settings.seed_demo_password is None or not settings.seed_demo_password.get_secret_value():
         raise SeedError("SEED_DEMO_PASSWORD must be set to seed demo users")
 
-    existing = await session.scalar(select(Tenant).where(Tenant.slug == "drapeo"))
-    if existing is not None:
-        return False
-
-    tenant = Tenant(name="Drapeo", slug="drapeo", widget_key=secrets.token_urlsafe(24))
-    session.add(tenant)
-    await session.flush()
-
-    password_hash = hash_password(settings.seed_demo_password.get_secret_value())
-    customer = User(
-        tenant_id=tenant.id,
-        email="customer@drapeo.demo",
-        password_hash=password_hash,
-        role="customer",
+    seeder = _Seeder(
+        session, hash_password(settings.seed_demo_password.get_secret_value()), datetime.now(UTC)
     )
-    session.add_all(
-        [
-            User(
-                tenant_id=tenant.id,
-                email="admin@drapeo.demo",
-                password_hash=password_hash,
-                role="admin",
-            ),
-            User(
-                tenant_id=tenant.id,
-                email="agent@drapeo.demo",
-                password_hash=password_hash,
-                role="agent",
-            ),
-            customer,
+    for spec in TENANTS:
+        tenant = await seeder.tenant(spec)
+        await seeder.user(tenant, f"admin@{spec.email_domain}", Role.ADMIN)
+        await seeder.user(tenant, f"agent@{spec.email_domain}", Role.AGENT)
+        customers = [
+            await seeder.user(tenant, f"{local}@{spec.email_domain}", Role.CUSTOMER)
+            for local in CUSTOMER_LOCAL_PARTS
         ]
-    )
-    await session.flush()
-
-    kurta = Product(
-        tenant_id=tenant.id, name="Cotton Kurta", category="apparel", price_paise=149900
-    )
-    innerwear = Product(
-        tenant_id=tenant.id, name="Everyday Innerwear", category="innerwear", price_paise=49900
-    )
-    session.add_all([kurta, innerwear])
-    await session.flush()
-
-    kurta_m = ProductVariant(
-        tenant_id=tenant.id, product_id=kurta.id, size="M", colour="indigo", stock=8
-    )
-    session.add_all(
-        [
-            kurta_m,
-            ProductVariant(
-                tenant_id=tenant.id, product_id=kurta.id, size="L", colour="indigo", stock=0
-            ),
-            ProductVariant(
-                tenant_id=tenant.id, product_id=innerwear.id, size="M", colour="black", stock=12
-            ),
-        ]
-    )
-    await session.flush()
-
-    order = Order(
-        tenant_id=tenant.id,
-        customer_id=customer.id,
-        status="delivered",
-        total_paise=149900,
-        delivered_at=datetime.now(UTC) - timedelta(days=5),
-    )
-    session.add(order)
-    await session.flush()
-    session.add_all(
-        [
-            OrderItem(
-                tenant_id=tenant.id,
-                order_id=order.id,
-                variant_id=kurta_m.id,
-                quantity=1,
-                price_paise=149900,
-            ),
-            Document(
-                tenant_id=tenant.id,
-                title="Return policy",
-                status="pending",
-                content_hash=hashlib.sha256(RETURN_POLICY.encode()).hexdigest(),
-            ),
-        ]
-    )
+        products = await seeder.catalog(tenant, spec)
+        await seeder.orders(tenant, spec, customers, products)
+        await seeder.return_policy(tenant)
     await session.commit()
-    return True
+    return seeder.created > 0
 
 
 async def main() -> None:
@@ -134,9 +371,10 @@ async def main() -> None:
     finally:
         await engine.dispose()
     if created:
-        print("Seeded Drapeo tenant, users, catalog, order, and return policy document")
+        names = ", ".join(spec.slug for spec in TENANTS)
+        print(f"Seeded demo tenants ({names}): users, catalog, orders and return policy")
     else:
-        print("Seed skipped: Drapeo tenant already exists")
+        print("Seed skipped: demo tenants are already complete")
 
 
 if __name__ == "__main__":

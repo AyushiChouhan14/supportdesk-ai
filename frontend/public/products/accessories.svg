@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="Accessories placeholder">
+  <rect width="400" height="500" fill="#f3eff2"/>
+  <path d="M160 185 Q160 112 200 112 Q240 112 240 185" fill="none" stroke="#7a3b6a" stroke-width="6" stroke-linecap="round"/>
+  <rect x="115" y="180" width="170" height="195" rx="12" fill="#7a3b6a" fill-opacity="0.16" stroke="#7a3b6a" stroke-width="4"/>
+  <text x="200" y="458" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="22" fill="#5b2a4f">Accessories</text>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="Footwear placeholder">
+  <rect width="400" height="500" fill="#f3eff2"/>
+  <path d="M85 300 L85 222 Q122 210 165 245 L235 285 Q305 295 322 318 L322 340 L85 340 Z" fill="#7a3b6a" fill-opacity="0.16" stroke="#7a3b6a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M85 322 L322 322" stroke="#7a3b6a" stroke-width="3"/>
+  <text x="200" y="458" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="22" fill="#5b2a4f">Footwear</text>
+</svg>

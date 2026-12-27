@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="Saree placeholder">
+  <rect width="400" height="500" fill="#f3eff2"/>
+  <path d="M120 95 Q200 65 280 95 L302 400 L98 400 Z" fill="#7a3b6a" fill-opacity="0.16" stroke="#7a3b6a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M125 125 L285 265 L288 305 L122 165 Z" fill="#7a3b6a" fill-opacity="0.35"/>
+  <path d="M100 375 L300 375" stroke="#7a3b6a" stroke-width="6"/>
+  <text x="200" y="458" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="22" fill="#5b2a4f">Sarees</text>
+</svg>

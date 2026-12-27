@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="Product placeholder">
+  <rect width="400" height="500" fill="#f3eff2"/>
+  <path d="M140 150 L230 150 L290 210 L290 350 L140 350 Z" fill="#7a3b6a" fill-opacity="0.16" stroke="#7a3b6a" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="250" cy="215" r="12" fill="none" stroke="#7a3b6a" stroke-width="4"/>
+  <text x="200" y="458" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="22" fill="#5b2a4f">No image</text>
+</svg>

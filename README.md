@@ -36,10 +36,17 @@ make env                                   # creates .env from .env.example with
 cp frontend/.env.example frontend/.env.local
 make install                               # backend venv, npm ci, Playwright Chromium
 make migrate                               # starts db/redis, then alembic upgrade head
-make seed                                  # Drapeo demo tenant
+make seed                                  # two demo tenants with catalog and orders
 ```
 
-`make env` never overwrites an existing `.env`. Demo users are `admin@drapeo.demo`, `agent@drapeo.demo` and `customer@drapeo.demo`; their password is the `SEED_DEMO_PASSWORD` value in your `.env`.
+`make env` never overwrites an existing `.env`. Every demo user's password is the `SEED_DEMO_PASSWORD` value in your `.env`.
+
+| Store ID | Users |
+| --- | --- |
+| `drapeo` | `admin@drapeo.demo`, `agent@drapeo.demo`, `customer@drapeo.demo`, `customer2@drapeo.demo`, `customer3@drapeo.demo` |
+| `saanjh` | `admin@saanjh.demo`, `agent@saanjh.demo`, `customer@saanjh.demo`, `customer2@saanjh.demo`, `customer3@saanjh.demo` |
+
+Each store gets 30 products with size and colour variants (some sold out) and 20 orders spread over its three customers. The orders cover every status, and each customer has orders delivered 5 and 30 days ago. The seed matches rows by store ID, email, SKU and order number, so running it again only adds what is missing and never changes existing rows.
 
 ## Run
 
@@ -59,7 +66,7 @@ Stop the containers with `make down`.
 
 ## Auth
 
-Sign in at http://localhost:3000/login with the store ID `drapeo`, or create a customer account at http://localhost:3000/signup. Customers land on `/account`, agents on `/agent` and admins on `/admin`. Admins add agents at `/admin/agents`.
+Sign in at http://localhost:3000/login with the store ID `drapeo` or `saanjh`, or create a customer account at http://localhost:3000/signup. Customers land on `/account`, agents on `/agent` and admins on `/admin`. Admins add agents at `/admin/agents`.
 
 - Passwords are hashed with Argon2id. Emails are stored lowercase and are unique per store.
 - `POST /auth/login` returns a 15-minute JWT access token, which the browser keeps in memory only. It also sets an httpOnly, `SameSite=Strict` refresh cookie scoped to `/api/auth`.
@@ -74,6 +81,20 @@ Clear a local lockout:
 docker compose exec -T redis sh -c 'redis-cli -n 0 --scan --pattern "rl:login:*" | xargs -r redis-cli -n 0 del'
 ```
 
+## Store
+
+Customers browse the catalogue at `/products` and follow their orders at `/orders`; each order page shows its items and a status timeline. Agents and admins can browse `/products` too.
+
+- `GET /products` (paginated with `limit` and `offset`) and `GET /products/{id}` work for any signed-in user and only return the user's own store.
+- `GET /orders` and `GET /orders/{id}` are for customers and only return their own orders. Another customer's order, another store's order and an unknown ID all return the same 404. Agents and admins get 403 for now.
+- Store and order tables link through composite `(tenant_id, id)` foreign keys, so the database itself rejects, for example, an order item that points at another store's order or variant.
+- Prices are integer paise; order timestamps are UTC and the browser shows them in the viewer's time zone.
+- Product images are local placeholders in `frontend/public/products/`, one per category.
+
+## Before deployment
+
+- **Per-IP login rate limit behind a proxy.** The per-IP limit keys on `request.client.host`. Behind the Next.js rewrite or a load balancer, that is the proxy's address, so all users share one bucket and a single noisy client can lock everyone out of sign-in. Before deploying, run uvicorn with `--proxy-headers --forwarded-allow-ips=<your proxy's IPs>` (never `*`), make sure the outermost proxy overwrites `X-Forwarded-For` instead of appending what the client sent, and add a test that a spoofed `X-Forwarded-For` from an untrusted peer is ignored.
+
 ## Checks
 
 ```bash
@@ -81,7 +102,7 @@ make test       # backend pytest (separate *_test database) + Playwright e2e
 make lint       # ruff check + ruff format --check + eslint + tsc --noEmit
 make build      # next build
 make migrate    # alembic upgrade head
-make seed       # load the Drapeo demo tenant (refuses when APP_ENV=production)
+make seed       # load the demo tenants (refuses when APP_ENV=production)
 ```
 
 Run pieces directly:

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="T-shirt placeholder">
+  <rect width="400" height="500" fill="#f3eff2"/>
+  <path d="M150 100 Q200 132 250 100 L312 142 L286 184 L265 172 L265 380 L135 380 L135 172 L114 184 L88 142 Z" fill="#7a3b6a" fill-opacity="0.16" stroke="#7a3b6a" stroke-width="4" stroke-linejoin="round"/>
+  <text x="200" y="458" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="22" fill="#5b2a4f">T-shirts</text>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="Dress placeholder">
+  <rect width="400" height="500" fill="#f3eff2"/>
+  <path d="M168 85 L232 85 L242 172 L305 400 L95 400 L158 172 Z" fill="#7a3b6a" fill-opacity="0.16" stroke="#7a3b6a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M158 172 L242 172" stroke="#7a3b6a" stroke-width="3"/>
+  <text x="200" y="458" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="22" fill="#5b2a4f">Dresses</text>
+</svg>

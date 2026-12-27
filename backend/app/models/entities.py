@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.config import get_settings
+from app.core.order_status import OrderStatus
 from app.db.base import Base
 
 EMBEDDING_DIMENSION = get_settings().embedding_dimension
@@ -86,75 +87,142 @@ class RefreshToken(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_products_tenant_id_id"),
+        UniqueConstraint("tenant_id", "sku", name="uq_products_tenant_sku"),
+        CheckConstraint("price_paise >= 0", name="ck_products_price_non_negative"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    sku: Mapped[str] = mapped_column(String(64), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    image_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     price_paise: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    variants: Mapped[list["ProductVariant"]] = relationship(back_populates="product")
+    variants: Mapped[list["ProductVariant"]] = relationship(
+        back_populates="product",
+        order_by="ProductVariant.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class ProductVariant(Base):
     __tablename__ = "product_variants"
     __table_args__ = (
         UniqueConstraint("product_id", "size", "colour", name="uq_variant_product_size_colour"),
+        UniqueConstraint("tenant_id", "id", name="uq_product_variants_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id"],
+            ["products.tenant_id", "products.id"],
+            ondelete="CASCADE",
+            name="fk_product_variants_tenant_product",
+        ),
+        CheckConstraint("stock >= 0", name="ck_product_variants_stock_non_negative"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    product_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("products.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
+    product_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     size: Mapped[str] = mapped_column(String(32), nullable=False)
     colour: Mapped[str] = mapped_column(String(64), nullable=False)
     stock: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
     product: Mapped[Product] = relationship(back_populates="variants")
 
 
+ORDER_STATUSES_SQL = ", ".join(f"'{status.value}'" for status in OrderStatus)
+
+
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_orders_tenant_id_id"),
+        UniqueConstraint("tenant_id", "order_number", name="uq_orders_tenant_order_number"),
+        ForeignKeyConstraint(
+            ["tenant_id", "customer_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_orders_tenant_customer",
+        ),
+        CheckConstraint(f"status IN ({ORDER_STATUSES_SQL})", name="ck_orders_status"),
+        CheckConstraint("total_paise >= 0", name="ck_orders_total_non_negative"),
+        CheckConstraint(
+            "status <> 'delivered' OR delivered_at IS NOT NULL", name="ck_orders_delivered_at"
+        ),
+        CheckConstraint(
+            "status <> 'cancelled' OR cancelled_at IS NOT NULL", name="ck_orders_cancelled_at"
+        ),
+        Index("ix_orders_tenant_customer_placed", "tenant_id", "customer_id", "placed_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    customer_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    order_number: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     total_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    placed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    packed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    shipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    out_for_delivery_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    items: Mapped[list["OrderItem"]] = relationship(back_populates="order")
+    items: Mapped[list["OrderItem"]] = relationship(
+        back_populates="order",
+        order_by="OrderItem.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class OrderItem(Base):
     __tablename__ = "order_items"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "order_id"],
+            ["orders.tenant_id", "orders.id"],
+            ondelete="CASCADE",
+            name="fk_order_items_tenant_order",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "variant_id"],
+            ["product_variants.tenant_id", "product_variants.id"],
+            ondelete="RESTRICT",
+            name="fk_order_items_tenant_variant",
+        ),
+        CheckConstraint("quantity > 0", name="ck_order_items_quantity_positive"),
+        CheckConstraint("price_paise >= 0", name="ck_order_items_price_non_negative"),
+        Index("ix_order_items_tenant_variant", "tenant_id", "variant_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    order_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    variant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("product_variants.id", ondelete="RESTRICT"), nullable=False
-    )
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    variant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     price_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
     order: Mapped[Order] = relationship(back_populates="items")
+    variant: Mapped[ProductVariant] = relationship(viewonly=True)
 
 
 class Document(Base):

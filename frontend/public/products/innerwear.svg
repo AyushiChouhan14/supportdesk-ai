@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="Innerwear placeholder">
+  <rect width="400" height="500" fill="#f3eff2"/>
+  <path d="M105 175 L295 175 L284 232 Q232 252 216 322 L184 322 Q168 252 116 232 Z" fill="#7a3b6a" fill-opacity="0.16" stroke="#7a3b6a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M105 195 L295 195" stroke="#7a3b6a" stroke-width="3"/>
+  <text x="200" y="458" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="22" fill="#5b2a4f">Innerwear</text>
+</svg>

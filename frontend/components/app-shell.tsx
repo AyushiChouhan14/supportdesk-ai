@@ -13,13 +13,30 @@ import { Button } from "@/components/ui/button"
 import type { Role, User } from "@/lib/schemas/auth"
 
 const NAV: Record<Role, { href: string; label: string }[]> = {
-  customer: [{ href: "/account", label: "My account" }],
-  agent: [{ href: "/agent", label: "Ticket queue" }],
+  customer: [
+    { href: "/account", label: "My account" },
+    { href: "/products", label: "Shop" },
+    { href: "/orders", label: "My orders" },
+  ],
+  agent: [
+    { href: "/agent", label: "Ticket queue" },
+    { href: "/products", label: "Products" },
+  ],
   admin: [
     { href: "/admin", label: "Overview" },
     { href: "/admin/agents", label: "Agents" },
     { href: "/agent", label: "Ticket queue" },
+    { href: "/products", label: "Products" },
   ],
+}
+
+/** Section links stay highlighted on their detail pages, e.g. /orders/123. */
+function isActive(pathname: string, href: string, hrefs: string[]) {
+  if (pathname === href) return true
+  return (
+    pathname.startsWith(`${href}/`) &&
+    !hrefs.some((other) => other !== href && pathname.startsWith(other))
+  )
 }
 
 export function AppShell({
@@ -92,8 +109,12 @@ export function AppShell({
           className="mx-auto w-full max-w-5xl overflow-x-auto px-4 sm:px-6"
         >
           <ul className="flex gap-1 pb-2">
-            {NAV[user.role].map((item) => {
-              const active = pathname === item.href
+            {NAV[user.role].map((item, _, items) => {
+              const active = isActive(
+                pathname,
+                item.href,
+                items.map((other) => other.href)
+              )
               return (
                 <li key={item.href}>
                   <Link
