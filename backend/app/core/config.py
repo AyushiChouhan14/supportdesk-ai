@@ -46,9 +46,25 @@ class Settings(BaseSettings):
 
     tenant_signup_enabled: bool = True
 
+    llm_provider: Literal["openai", "mock"] = "mock"
     llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str | None = None
+    llm_fallback_model: str | None = None
+    llm_fallback_base_url: str | None = None
+    llm_fallback_api_key: SecretStr | None = None
+    llm_connect_timeout_seconds: float = 5
+    llm_first_token_timeout_seconds: float = 20
+    llm_idle_timeout_seconds: float = 20
+    llm_total_timeout_seconds: float = 90
+    llm_max_retries: int = 2
+    llm_max_output_tokens: int = 700
+    llm_temperature: float = 0.2
+    # Pause between the mock provider's words, so streaming is visible in local runs.
+    llm_mock_token_delay_seconds: float = 0.03
+
+    chat_max_messages_per_window: int = 20
+    chat_window_seconds: int = 5 * 60
 
     seed_demo_password: SecretStr | None = None
 
@@ -65,15 +81,33 @@ class Settings(BaseSettings):
         # API and worker run from different directories; anchor relative paths at the repo root.
         return value if value.is_absolute() else ROOT_DIR / value
 
-    @field_validator("embedding_model_revision", mode="before")
+    @field_validator(
+        "embedding_model_revision",
+        "llm_base_url",
+        "llm_api_key",
+        "llm_model",
+        "llm_fallback_model",
+        "llm_fallback_base_url",
+        "llm_fallback_api_key",
+        mode="before",
+    )
     @classmethod
-    def blank_revision_means_latest(cls, value: object) -> object:
+    def blank_means_unset(cls, value: object) -> object:
         return None if value == "" else value
 
     @model_validator(mode="after")
     def fake_embeddings_not_in_production(self) -> "Settings":
         if self.app_env == "production" and self.embedding_provider == "fake":
             raise ValueError("EMBEDDING_PROVIDER=fake is for tests and local runs only")
+        return self
+
+    @model_validator(mode="after")
+    def llm_is_configured(self) -> "Settings":
+        if self.llm_provider == "mock":
+            if self.app_env == "production":
+                raise ValueError("LLM_PROVIDER=mock is for tests and local runs only")
+        elif not (self.llm_base_url and self.llm_model):
+            raise ValueError("LLM_PROVIDER=openai needs LLM_BASE_URL and LLM_MODEL")
         return self
 
     @property

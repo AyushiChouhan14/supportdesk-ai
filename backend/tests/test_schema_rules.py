@@ -63,15 +63,12 @@ PENDING_SINGLE_COLUMN_LINKS = {
     ("action_requests", "approved_by"),
     ("action_requests", "order_item_id"),
     ("audit_logs", "actor_id"),
-    ("conversations", "customer_id"),
-    ("feedback", "message_id"),
-    ("llm_usage", "conversation_id"),
-    ("messages", "conversation_id"),
     ("tickets", "assigned_to"),
     ("tickets", "conversation_id"),
 }
 STORE_TABLES = {"products", "product_variants", "orders", "order_items"}
 KNOWLEDGE_TABLES = {"documents", "chunks"}
+CHAT_TABLES = {"conversations", "messages", "feedback", "llm_usage"}
 
 
 def _links_between_tenant_tables():
@@ -96,9 +93,9 @@ def test_links_between_tenant_owned_tables_use_composite_tenant_keys() -> None:
     assert single_column == PENDING_SINGLE_COLUMN_LINKS
 
 
-def test_store_and_knowledge_tables_only_link_through_composite_tenant_keys() -> None:
+def test_store_knowledge_and_chat_tables_only_link_through_composite_tenant_keys() -> None:
     for table_name, constraint in _links_between_tenant_tables():
-        if table_name in STORE_TABLES | KNOWLEDGE_TABLES:
+        if table_name in STORE_TABLES | KNOWLEDGE_TABLES | CHAT_TABLES:
             referred = constraint.referred_table.name
             columns = [element.parent.name for element in constraint.elements]
             assert columns[0] == "tenant_id" and len(columns) == 2, (
@@ -107,6 +104,14 @@ def test_store_and_knowledge_tables_only_link_through_composite_tenant_keys() ->
             # No second, single-column FK on the same column that could bypass the tenant.
             for fk in Base.metadata.tables[table_name].c[columns[1]].foreign_keys:
                 assert len(fk.constraint.elements) == 2, f"{table_name}.{columns[1]}"
+
+
+def test_usage_links_clear_only_their_own_column() -> None:
+    # A plain SET NULL on a composite key would also null tenant_id and fail.
+    table = Base.metadata.tables["llm_usage"]
+    actions = {constraint.name: constraint.ondelete for constraint in table.foreign_key_constraints}
+    assert actions["fk_llm_usage_tenant_conversation"] == "SET NULL (conversation_id)"
+    assert actions["fk_llm_usage_tenant_message"] == "SET NULL (message_id)"
 
 
 def test_money_is_stored_as_integer_paise() -> None:

@@ -13,6 +13,7 @@ dependencies = [
   "celery==5.7.0",
   "email-validator==2.4.0",
   "fastapi==0.168.5",
+  "httpx==0.29.0",
   "pgvector==0.5.1",
   "pyjwt==2.15.1",
   "psycopg[binary]==3.3.11",
@@ -34,7 +35,6 @@ embeddings = [
   "transformers==5.27.1",
 ]
 dev = [
-  "httpx==0.29.0",
   "pytest==9.2.0",
   "pytest-asyncio==1.5.0",
   "ruff==0.17.8",

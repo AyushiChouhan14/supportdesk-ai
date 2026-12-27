@@ -1,0 +1,106 @@
+import { z } from "zod"
+
+/** Mirrors the server's limit (app/core/chat.py). */
+export const MAX_MESSAGE_CHARS = 2000
+
+export const sourceSchema = z.object({
+  number: z.number().int().positive(),
+  document_id: z.string(),
+  chunk_id: z.string(),
+  title: z.string(),
+  heading: z.string().nullable(),
+  page: z.number().int().nullable(),
+  excerpt: z.string(),
+  cited: z.boolean(),
+})
+export type Source = z.infer<typeof sourceSchema>
+
+export const evidenceSchema = z.enum(["strong", "weak", "none"])
+export type Evidence = z.infer<typeof evidenceSchema>
+
+export const ratingSchema = z.enum(["up", "down"])
+export type Rating = z.infer<typeof ratingSchema>
+
+export const messageSchema = z.object({
+  id: z.string(),
+  sender: z.enum(["customer", "assistant"]),
+  content: z.string(),
+  status: z.enum(["complete", "stopped", "failed"]),
+  evidence: evidenceSchema.nullable(),
+  language: z.enum(["en", "hi", "hinglish"]).nullable(),
+  sources: z.array(sourceSchema),
+  rating: ratingSchema.nullable(),
+  created_at: z.string(),
+})
+export type ChatMessage = z.infer<typeof messageSchema>
+
+export const conversationSchema = z.object({
+  id: z.string(),
+  title: z.string().nullable(),
+  status: z.enum(["open", "handoff_requested"]),
+  handoff_requested_at: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+})
+export type Conversation = z.infer<typeof conversationSchema>
+
+export const conversationListSchema = z.array(conversationSchema)
+
+export const conversationDetailSchema = conversationSchema.extend({
+  messages: z.array(messageSchema),
+})
+export type ConversationDetail = z.infer<typeof conversationDetailSchema>
+
+export const feedbackSchema = z.object({
+  message_id: z.string(),
+  rating: ratingSchema,
+})
+
+export const chatEventSchema = z.discriminatedUnion("event", [
+  z.object({
+    event: z.literal("start"),
+    data: z.object({
+      conversation_id: z.string(),
+      user_message: messageSchema,
+    }),
+  }),
+  z.object({
+    event: z.literal("sources"),
+    data: z.object({
+      evidence: evidenceSchema,
+      sources: z.array(sourceSchema),
+    }),
+  }),
+  z.object({
+    event: z.literal("token"),
+    data: z.object({ text: z.string() }),
+  }),
+  z.object({
+    event: z.literal("done"),
+    data: z.object({ message: messageSchema }),
+  }),
+  z.object({
+    event: z.literal("error"),
+    data: z.object({ detail: z.string(), message: messageSchema.nullable() }),
+  }),
+])
+export type ChatEvent = z.infer<typeof chatEventSchema>
+
+/** Splits a reply into text and citation markers such as [1] or [2][3]. */
+export function splitCitations(
+  text: string
+): ({ kind: "text"; text: string } | { kind: "cite"; number: number })[] {
+  const parts: (
+    { kind: "text"; text: string } | { kind: "cite"; number: number }
+  )[] = []
+  let last = 0
+  for (const match of text.matchAll(/\[(\d{1,2})\]/g)) {
+    const index = match.index ?? 0
+    if (index > last)
+      parts.push({ kind: "text", text: text.slice(last, index) })
+    parts.push({ kind: "cite", number: Number(match[1]) })
+    last = index + match[0].length
+  }
+  if (last < text.length) parts.push({ kind: "text", text: text.slice(last) })
+  return parts
+}

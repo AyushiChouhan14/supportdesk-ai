@@ -54,18 +54,24 @@ class SentenceTransformerEmbedder:
             )
         self.max_tokens = min(int(self._model.max_seq_length), EMBEDDING_MAX_TOKENS)
         self._tokenizer = self._model.tokenizer
+        # The API embeds questions from worker threads, and Hugging Face fast tokenizers
+        # raise "Already borrowed" when one instance is used from two threads at once.
+        self._lock = threading.Lock()
 
     def count_tokens(self, text: str) -> int:
-        return len(self._tokenizer(text, add_special_tokens=True, truncation=False)["input_ids"])
+        with self._lock:
+            encoded = self._tokenizer(text, add_special_tokens=True, truncation=False)
+        return len(encoded["input_ids"])
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
-        vectors = self._model.encode(
-            list(texts),
-            batch_size=32,
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-            show_progress_bar=False,
-        )
+        with self._lock:
+            vectors = self._model.encode(
+                list(texts),
+                batch_size=32,
+                normalize_embeddings=True,
+                convert_to_numpy=True,
+                show_progress_bar=False,
+            )
         return [vector.tolist() for vector in vectors]
 
 

@@ -1,0 +1,289 @@
+"use client"
+
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useRef, useState } from "react"
+
+import { useAuth } from "@/components/auth/auth-provider"
+import { useCurrentUser } from "@/components/auth/current-user"
+import { ApiError } from "@/lib/api"
+import {
+  chatEventSchema,
+  conversationDetailSchema,
+  conversationSchema,
+  feedbackSchema,
+  type ChatEvent,
+  type ChatMessage,
+  type ConversationDetail,
+  type Rating,
+  type Source,
+} from "@/lib/schemas/chat"
+import { readEventStream } from "@/lib/sse"
+import type { User } from "@/lib/schemas/auth"
+
+/** The reply being streamed, before the server sends the saved message. */
+export type LiveReply = {
+  /** The customer's text until the server confirms it with `start`. */
+  pendingQuestion: string | null
+  /** A retry: the latest reply is about to be replaced, so it's hidden meanwhile. */
+  replacing: boolean
+  started: boolean
+  text: string
+  sources: Source[]
+}
+
+const SETTLE_ATTEMPTS = 6
+const SETTLE_DELAY_MS = 400
+
+export function conversationsKey(user: User) {
+  return ["tenant", user.tenant.id, "user", user.id, "conversations"] as const
+}
+
+function threadKey(user: User, conversationId: string) {
+  return [...conversationsKey(user), conversationId] as const
+}
+
+function errorText(error: unknown, fallback: string) {
+  return error instanceof ApiError ? error.message : fallback
+}
+
+/** Adds the confirmed question; on retry it's already there and later replies go. */
+function withQuestion(messages: ChatMessage[], question: ChatMessage) {
+  const index = messages.findIndex((m) => m.id === question.id)
+  return index === -1 ? [...messages, question] : messages.slice(0, index + 1)
+}
+
+export function useChatThread(conversationId: string) {
+  const user = useCurrentUser()
+  const { request, requestNoContent, stream } = useAuth()
+  const queryClient = useQueryClient()
+  const key = threadKey(user, conversationId)
+  const path = `/conversations/${encodeURIComponent(conversationId)}`
+
+  const thread = useQuery({
+    queryKey: key,
+    queryFn: () => request(path, conversationDetailSchema),
+    retry: false,
+  })
+
+  const [live, setLiveState] = useState<LiveReply | null>(null)
+  const liveRef = useRef<LiveReply | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const controller = useRef<AbortController | null>(null)
+  const placeholders = useRef(0)
+
+  const setLive = (next: LiveReply | null) => {
+    liveRef.current = next
+    setLiveState(next)
+  }
+  const patchLive = (patch: Partial<LiveReply>) => {
+    if (liveRef.current) setLive({ ...liveRef.current, ...patch })
+  }
+  const updateThread = (
+    change: (thread: ConversationDetail) => ConversationDetail
+  ) =>
+    queryClient.setQueryData<ConversationDetail>(key, (current) =>
+      current ? change(current) : current
+    )
+  const refreshList = () =>
+    void queryClient.invalidateQueries({
+      queryKey: conversationsKey(user),
+      exact: true,
+    })
+
+  // Leaving the page stops the reply; the server keeps what was written so far.
+  useEffect(() => () => controller.current?.abort(), [])
+
+  function apply(event: ChatEvent) {
+    switch (event.event) {
+      case "start": {
+        const question = event.data.user_message
+        updateThread((t) => ({
+          ...t,
+          title: t.title ?? question.content.slice(0, 80),
+          messages: withQuestion(t.messages, question),
+        }))
+        patchLive({ pendingQuestion: null, started: true })
+        break
+      }
+      case "sources":
+        patchLive({ sources: event.data.sources })
+        break
+      case "token":
+        patchLive({ text: (liveRef.current?.text ?? "") + event.data.text })
+        break
+      case "done": {
+        const reply = event.data.message
+        updateThread((t) => ({ ...t, messages: [...t.messages, reply] }))
+        setLive(null)
+        break
+      }
+      case "error": {
+        const failed = event.data.message
+        if (failed) {
+          updateThread((t) => ({ ...t, messages: [...t.messages, failed] }))
+        }
+        setError(event.data.detail)
+        setLive(null)
+        break
+      }
+    }
+  }
+
+  /** Streams a reply. Resolves false if the server refused before streaming started. */
+  async function run(
+    target: string,
+    init: RequestInit,
+    question: string | null
+  ): Promise<boolean> {
+    if (controller.current) return false
+    const abort = new AbortController()
+    controller.current = abort
+    setError(null)
+    setLive({
+      pendingQuestion: question,
+      replacing: question === null,
+      started: false,
+      text: "",
+      sources: [],
+    })
+    try {
+      let body: ReadableStream<Uint8Array>
+      try {
+        body = await stream(target, { ...init, signal: abort.signal })
+      } catch (cause) {
+        if (abort.signal.aborted) return true
+        setLive(null)
+        setError(
+          errorText(cause, "Couldn't send your message. Please try again.")
+        )
+        return false
+      }
+      for await (const raw of readEventStream(body)) {
+        let data: unknown
+        try {
+          data = JSON.parse(raw.data)
+        } catch {
+          continue
+        }
+        const parsed = chatEventSchema.safeParse({ event: raw.event, data })
+        if (parsed.success) apply(parsed.data)
+      }
+      if (liveRef.current) {
+        // The stream ended without `done`: show whatever the server saved.
+        setLive(null)
+        setError("The reply was cut off. You can retry it.")
+        void queryClient.invalidateQueries({ queryKey: key, exact: true })
+      }
+      return true
+    } catch {
+      if (abort.signal.aborted) return true
+      setLive(null)
+      setError("The connection dropped. You can retry the reply.")
+      void queryClient.invalidateQueries({ queryKey: key, exact: true })
+      return true
+    } finally {
+      if (controller.current === abort) controller.current = null
+      refreshList()
+    }
+  }
+
+  const send = (content: string) =>
+    run(
+      `${path}/messages`,
+      { method: "POST", body: JSON.stringify({ content }) },
+      content
+    )
+
+  const retry = () => run(`${path}/retry`, { method: "POST" }, null)
+
+  /** Stops the reply. The server saves the partial text as a stopped reply. */
+  function stop() {
+    const current = liveRef.current
+    if (!controller.current) return
+    controller.current.abort()
+    controller.current = null
+    setLive(null)
+    if (current?.started) {
+      placeholders.current += 1
+      const partial: ChatMessage = {
+        id: `local-stopped-${placeholders.current}`,
+        sender: "assistant",
+        content: current.text,
+        status: "stopped",
+        evidence: null,
+        language: null,
+        sources: current.sources,
+        rating: null,
+        created_at: new Date().toISOString(),
+      }
+      updateThread((t) => ({ ...t, messages: [...t.messages, partial] }))
+    }
+    void settleAfterStop()
+  }
+
+  /** Swaps the local placeholder for the saved reply once the server has stored it. */
+  async function settleAfterStop() {
+    for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_DELAY_MS))
+      if (controller.current) return // a new reply started; it owns the cache now
+      try {
+        const saved = await request(path, conversationDetailSchema)
+        if (controller.current) return
+        const last = saved.messages.at(-1)
+        if (last?.sender === "assistant" || attempt === SETTLE_ATTEMPTS - 1) {
+          queryClient.setQueryData(key, saved)
+          return
+        }
+      } catch {
+        // Keep the placeholder; the next attempt or a reload shows the saved state.
+      }
+    }
+  }
+
+  async function rate(message: ChatMessage, rating: Rating | null) {
+    const previous = message.rating
+    const setRating = (value: Rating | null) =>
+      updateThread((t) => ({
+        ...t,
+        messages: t.messages.map((m) =>
+          m.id === message.id ? { ...m, rating: value } : m
+        ),
+      }))
+    setRating(rating)
+    const feedbackPath = `/messages/${encodeURIComponent(message.id)}/feedback`
+    try {
+      if (rating === null) {
+        await requestNoContent(feedbackPath, { method: "DELETE" })
+      } else {
+        await request(feedbackPath, feedbackSchema, {
+          method: "PUT",
+          body: JSON.stringify({ rating }),
+        })
+      }
+    } catch (cause) {
+      setRating(previous)
+      throw new Error(errorText(cause, "Couldn't save your feedback."))
+    }
+  }
+
+  async function requestPerson() {
+    const updated = await request(`${path}/handoff`, conversationSchema, {
+      method: "POST",
+    })
+    updateThread((t) => ({ ...t, ...updated }))
+    refreshList()
+  }
+
+  return {
+    thread,
+    live,
+    error,
+    busy: live !== null,
+    send,
+    retry,
+    stop,
+    rate,
+    requestPerson,
+    dismissError: () => setError(null),
+  }
+}

@@ -11,11 +11,13 @@ from app.core.errors import ServiceError
 from app.core.logging import configure_logging
 from app.core.middleware import RequestIdMiddleware
 from app.core.redis import close_redis
+from app.llm.client import close_llm_client
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
+    await close_llm_client()
     await close_redis()
 
 

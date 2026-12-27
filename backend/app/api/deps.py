@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Annotated
 
 from fastapi import Depends
@@ -12,10 +13,14 @@ from app.core.redis import get_redis
 from app.core.roles import Role
 from app.core.security import InvalidTokenError, decode_access_token
 from app.core.storage import LocalFileStorage, get_storage
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
+from app.llm.client import LlmClient, get_llm_client
+from app.llm.embeddings import get_embedder
 from app.models import User
 from app.repositories import users
+from app.services.chat import EmbedderFactory
 from app.services.documents import Enqueue
+from app.services.ingestion import SessionFactory
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 RedisClient = Annotated[Redis, Depends(get_redis)]
@@ -61,6 +66,19 @@ def get_document_storage(settings: AppSettings) -> LocalFileStorage:
     return get_storage(settings)
 
 
+def get_session_factory() -> SessionFactory:
+    return SessionLocal
+
+
+def get_embedder_factory(settings: AppSettings) -> EmbedderFactory:
+    # Called in a worker thread on first use: loading the model takes a few seconds.
+    return partial(get_embedder, settings)
+
+
+def get_llm(settings: AppSettings) -> LlmClient:
+    return get_llm_client(settings)
+
+
 def get_ingestion_enqueuer() -> Enqueue:
     from app.workers.tasks import enqueue_ingestion
 
@@ -69,6 +87,9 @@ def get_ingestion_enqueuer() -> Enqueue:
 
 DocumentStorage = Annotated[LocalFileStorage, Depends(get_document_storage)]
 IngestionEnqueuer = Annotated[Enqueue, Depends(get_ingestion_enqueuer)]
+SessionFactoryDep = Annotated[SessionFactory, Depends(get_session_factory)]
+EmbedderFactoryDep = Annotated[EmbedderFactory, Depends(get_embedder_factory)]
+Llm = Annotated[LlmClient, Depends(get_llm)]
 
 CustomerUser = Annotated[User, Depends(require_roles(Role.CUSTOMER))]
 AgentUser = Annotated[User, Depends(require_roles(Role.AGENT, Role.ADMIN))]

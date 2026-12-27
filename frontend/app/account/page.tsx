@@ -1,4 +1,4 @@
-import { Package, ShoppingBag } from "lucide-react"
+import { MessageCircle, Package, ShoppingBag } from "lucide-react"
 import Link from "next/link"
 
 import { Greeting } from "@/components/auth/current-user"
@@ -15,6 +15,12 @@ const LINKS = [
     title: "Shop",
     description: "Browse the catalogue and check sizes in stock.",
     icon: ShoppingBag,
+  },
+  {
+    href: "/support",
+    title: "Support",
+    description: "Ask about returns, refunds, shipping and sizes.",
+    icon: MessageCircle,
   },
 ]
 
@@ -50,9 +56,6 @@ export default function AccountPage() {
             </li>
           ))}
         </ul>
-        <p className="text-sm text-muted-foreground">
-          Support chat and tickets arrive in a later release.
-        </p>
       </section>
     </>
   )

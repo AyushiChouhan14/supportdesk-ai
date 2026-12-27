@@ -47,6 +47,9 @@ os.environ["APP_ENV"] = "test"
 # Tests never load the real model (CI doesn't install it) or write to the real uploads.
 os.environ["EMBEDDING_PROVIDER"] = "fake"
 os.environ["UPLOAD_DIR"] = tempfile.mkdtemp(prefix="supportdesk-test-uploads-")
+# Tests never call a real LLM; chat tests swap in scripted providers where they need to.
+os.environ["LLM_PROVIDER"] = "mock"
+os.environ["LLM_MOCK_TOKEN_DELAY_SECONDS"] = "0"
 get_settings.cache_clear()
 
 import httpx

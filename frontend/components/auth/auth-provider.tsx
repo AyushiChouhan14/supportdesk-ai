@@ -42,5 +42,6 @@ export function useAuth() {
     retry: manager.restore,
     request: manager.request,
     requestNoContent: manager.requestNoContent,
+    stream: manager.stream,
   }
 }

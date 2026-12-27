@@ -116,6 +116,18 @@ export class SessionManager {
     await this.authorized(path, init)
   }
 
+  /**
+   * Authenticated request for a server-sent event stream. An expired token is refreshed
+   * before the stream starts; errors before it (409, 429…) throw an ApiError.
+   */
+  stream = async (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers)
+    headers.set("Accept", "text/event-stream")
+    const response = await this.authorized(path, { ...init, headers })
+    if (!response.body) throw new ApiError("The reply couldn't be read.", 502)
+    return response.body
+  }
+
   private async authorized(path: string, init: RequestInit) {
     if (!this.accessToken && !(await this.refresh())) {
       throw new ApiError("Please sign in to continue.", 401)
@@ -133,7 +145,7 @@ export class SessionManager {
 
   private send(path: string, init: RequestInit) {
     const headers = new Headers(init.headers)
-    headers.set("Accept", "application/json")
+    if (!headers.has("Accept")) headers.set("Accept", "application/json")
     // The browser sets the multipart boundary for FormData itself.
     if (init.body !== undefined && !(init.body instanceof FormData)) {
       headers.set("Content-Type", "application/json")

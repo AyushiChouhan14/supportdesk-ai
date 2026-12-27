@@ -1,0 +1,152 @@
+import uuid
+from typing import Any
+
+from sqlalchemy import delete, func
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.chat import RATING_VALUES, ConversationStatus, Rating, Sender
+from app.core.errors import NotFoundError, UnprocessableError
+from app.models import Conversation, Feedback, Message, User
+from app.repositories import conversations
+from app.schemas.chat import (
+    ConversationDetail,
+    ConversationOut,
+    FeedbackOut,
+    MessageOut,
+    SourceOut,
+)
+
+# Same response for "doesn't exist", "another customer's" and "another tenant's".
+CONVERSATION_NOT_FOUND = "Conversation not found"
+MESSAGE_NOT_FOUND = "Message not found"
+ONLY_REPLIES_RATED = "Only replies from the assistant can be rated"
+
+
+def _rating(value: int | None) -> Rating | None:
+    for rating, number in RATING_VALUES.items():
+        if number == value:
+            return rating
+    return None
+
+
+def _sources(raw: list[dict[str, Any]] | None) -> list[SourceOut]:
+    return [SourceOut.model_validate(item) for item in raw or []]
+
+
+def message_out(message: Message, rating: int | None = None) -> MessageOut:
+    return MessageOut(
+        id=message.id,
+        sender=Sender(message.sender),
+        content=message.content,
+        status=message.status,
+        evidence=message.evidence,
+        language=message.language,
+        sources=_sources(message.sources),
+        rating=_rating(rating),
+        created_at=message.created_at,
+    )
+
+
+def conversation_out(conversation: Conversation) -> ConversationOut:
+    return ConversationOut(
+        id=conversation.id,
+        title=conversation.title,
+        status=ConversationStatus(conversation.status),
+        handoff_requested_at=conversation.handoff_requested_at,
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+    )
+
+
+async def _owned(
+    session: AsyncSession, customer: User, conversation_id: uuid.UUID, *, for_update: bool = False
+) -> Conversation:
+    conversation = await conversations.get_for_customer(
+        session, customer.tenant_id, customer.id, conversation_id, for_update=for_update
+    )
+    if conversation is None:
+        raise NotFoundError(CONVERSATION_NOT_FOUND)
+    return conversation
+
+
+async def start_conversation(session: AsyncSession, customer: User) -> tuple[ConversationOut, bool]:
+    """Returns (conversation, created). Reuses the customer's latest empty conversation, so
+    pressing "New chat" twice doesn't leave empty conversations behind."""
+    existing = await conversations.latest_empty(session, customer.tenant_id, customer.id)
+    if existing is not None:
+        return conversation_out(existing), False
+    conversation = Conversation(tenant_id=customer.tenant_id, customer_id=customer.id)
+    session.add(conversation)
+    await session.commit()
+    return conversation_out(conversation), True
+
+
+async def list_conversations(session: AsyncSession, customer: User) -> list[ConversationOut]:
+    rows = await conversations.list_for_customer(session, customer.tenant_id, customer.id)
+    return [conversation_out(row) for row in rows]
+
+
+async def get_conversation(
+    session: AsyncSession, customer: User, conversation_id: uuid.UUID
+) -> ConversationDetail:
+    conversation = await _owned(session, customer, conversation_id)
+    rows = await conversations.messages(session, customer.tenant_id, conversation.id)
+    return ConversationDetail(
+        **conversation_out(conversation).model_dump(),
+        messages=[message_out(row, row.feedback.rating if row.feedback else None) for row in rows],
+    )
+
+
+async def request_handoff(
+    session: AsyncSession, customer: User, conversation_id: uuid.UUID
+) -> ConversationOut:
+    """Records that the customer wants a person. Agents pick these up from Phase 5."""
+    conversation = await _owned(session, customer, conversation_id, for_update=True)
+    if conversation.status != ConversationStatus.HANDOFF_REQUESTED:
+        conversation.status = ConversationStatus.HANDOFF_REQUESTED.value
+        conversation.handoff_requested_at = func.now()
+        conversation.updated_at = func.now()
+        await session.commit()
+        await session.refresh(conversation)
+    else:
+        await session.commit()  # releases the row lock
+    return conversation_out(conversation)
+
+
+async def _rateable(session: AsyncSession, customer: User, message_id: uuid.UUID) -> Message:
+    message = await conversations.get_message_for_customer(
+        session, customer.tenant_id, customer.id, message_id
+    )
+    if message is None:
+        raise NotFoundError(MESSAGE_NOT_FOUND)
+    if message.sender != Sender.ASSISTANT:
+        raise UnprocessableError(ONLY_REPLIES_RATED)
+    return message
+
+
+async def set_feedback(
+    session: AsyncSession, customer: User, message_id: uuid.UUID, rating: Rating
+) -> FeedbackOut:
+    message = await _rateable(session, customer, message_id)
+    # An upsert, so two quick clicks can't race into the unique constraint.
+    stmt = insert(Feedback).values(
+        tenant_id=customer.tenant_id, message_id=message.id, rating=RATING_VALUES[rating]
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[Feedback.tenant_id, Feedback.message_id],
+        set_={"rating": stmt.excluded.rating, "updated_at": func.now()},
+    )
+    await session.execute(stmt)
+    await session.commit()
+    return FeedbackOut(message_id=message.id, rating=rating)
+
+
+async def clear_feedback(session: AsyncSession, customer: User, message_id: uuid.UUID) -> None:
+    message = await _rateable(session, customer, message_id)
+    await session.execute(
+        delete(Feedback).where(
+            Feedback.tenant_id == customer.tenant_id, Feedback.message_id == message.id
+        )
+    )
+    await session.commit()

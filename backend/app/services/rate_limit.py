@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import uuid
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -70,3 +71,21 @@ async def clear_login_failures(redis: Redis, *, tenant_slug: str, email: str) ->
         await redis.delete(_account_key(tenant_slug, email))
     except RedisError as exc:
         raise _unavailable(exc) from exc
+
+
+CHAT_RATE_LIMITED = "You're sending messages too quickly. Please wait a moment."
+
+
+async def check_chat_allowed(
+    redis: Redis, settings: Settings, *, tenant_id: uuid.UUID, user_id: uuid.UUID
+) -> None:
+    """Caps replies per customer, which caps LLM spend. Fails closed, like login."""
+    try:
+        count, ttl = await _increment(
+            redis, f"rl:chat:{tenant_id}:{user_id}", settings.chat_window_seconds
+        )
+    except RedisError as exc:
+        logger.error("rate limiter unavailable", extra={"error_type": type(exc).__name__})
+        raise ServiceUnavailableError("Chat is temporarily unavailable") from exc
+    if count > settings.chat_max_messages_per_window:
+        raise RateLimitedError(ttl, CHAT_RATE_LIMITED)

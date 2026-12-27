@@ -5,7 +5,9 @@ from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
+    Computed,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -16,9 +18,10 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.chat import ConversationStatus, Evidence, Language, MessageStatus, Sender
 from app.core.documents import MAX_UPLOAD_BYTES, DocumentKind, DocumentStatus
 from app.core.order_status import OrderStatus
 from app.db.base import Base
@@ -286,6 +289,7 @@ class Chunk(Base):
         ),
         UniqueConstraint("document_id", "position", name="uq_chunks_document_position"),
         CheckConstraint("token_count > 0", name="ck_chunks_token_count_positive"),
+        Index("ix_chunks_search_vector", "search_vector", postgresql_using="gin"),
         # No ANN (HNSW) index on purpose: one index shared by all tenants loses recall when
         # results are filtered by tenant, and degrades badly on repetitive uploads. Exact
         # search over one tenant's chunks is fast at this scale (see README).
@@ -302,40 +306,120 @@ class Chunk(Base):
     token_count: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSION), nullable=False)
+    # 'simple' lowercases and splits words without stemming or stop words, so it treats
+    # English, Hindi and Hinglish text alike.
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR, Computed("to_tsvector('simple'::regconfig, content)", persisted=True)
+    )
 
     document: Mapped[Document] = relationship(back_populates="chunks")
 
 
 class Conversation(Base):
     __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_conversations_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "customer_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_conversations_tenant_customer",
+        ),
+        CheckConstraint(
+            f"status IN ({_sql_values(ConversationStatus)})", name="ck_conversations_status"
+        ),
+        CheckConstraint(
+            "status <> 'handoff_requested' OR handoff_requested_at IS NOT NULL",
+            name="ck_conversations_handoff_requested_at",
+        ),
+        Index("ix_conversations_tenant_customer_updated", "tenant_id", "customer_id", "updated_at"),
+    )
+    __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    customer_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    customer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    title: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=ConversationStatus.OPEN.value,
+        server_default=ConversationStatus.OPEN.value,
+    )
+    handoff_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    messages: Mapped[list["Message"]] = relationship(
+        back_populates="conversation",
+        order_by="Message.created_at",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class Message(Base):
     __tablename__ = "messages"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_messages_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            ondelete="CASCADE",
+            name="fk_messages_tenant_conversation",
+        ),
+        CheckConstraint(f"sender IN ({_sql_values(Sender)})", name="ck_messages_sender"),
+        CheckConstraint(f"status IN ({_sql_values(MessageStatus)})", name="ck_messages_status"),
+        CheckConstraint(
+            f"evidence IS NULL OR evidence IN ({_sql_values(Evidence)})",
+            name="ck_messages_evidence",
+        ),
+        CheckConstraint(
+            f"language IS NULL OR language IN ({_sql_values(Language)})",
+            name="ck_messages_language",
+        ),
+        CheckConstraint(
+            "sender = 'assistant' OR (status = 'complete' AND evidence IS NULL "
+            "AND sources IS NULL)",
+            name="ck_messages_customer_fields",
+        ),
+        Index(
+            "ix_messages_tenant_conversation_created", "tenant_id", "conversation_id", "created_at"
+        ),
+    )
+    __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     conversation_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("conversations.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
+        UUID(as_uuid=True), nullable=False, index=True
     )
     sender: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=MessageStatus.COMPLETE.value,
+        server_default=MessageStatus.COMPLETE.value,
+    )
+    evidence: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    language: Mapped[str | None] = mapped_column(String(16), nullable=True)
     sources: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # clock_timestamp, not now(): two messages written in one transaction must still sort.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")
+    feedback: Mapped["Feedback | None"] = relationship(
+        back_populates="message", cascade="all, delete-orphan", passive_deletes=True
+    )
 
 
 class Ticket(Base):
@@ -396,29 +480,86 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+LLM_USAGE_STATUSES = ("ok", "stopped", "failed")
+
+
 class LlmUsage(Base):
+    """One row per assistant reply that called an LLM, kept for cost and speed metrics.
+
+    Deleting the conversation or message only clears the link, so totals stay correct.
+    """
+
     __tablename__ = "llm_usage"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            ondelete="SET NULL (conversation_id)",
+            name="fk_llm_usage_tenant_conversation",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["messages.tenant_id", "messages.id"],
+            ondelete="SET NULL (message_id)",
+            name="fk_llm_usage_tenant_message",
+        ),
+        CheckConstraint(
+            "prompt_tokens >= 0 AND completion_tokens >= 0 AND tokens >= 0 "
+            "AND latency_ms >= 0 AND attempts >= 1",
+            name="ck_llm_usage_counters",
+        ),
+        CheckConstraint(
+            "status IN ({})".format(", ".join(f"'{s}'" for s in LLM_USAGE_STATUSES)),
+            name="ck_llm_usage_status",
+        ),
+        Index("ix_llm_usage_tenant_created", "tenant_id", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
-    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    message_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # False when the provider sent no usage (e.g. the customer stopped the reply) and the
+    # counts are estimates.
+    usage_reported: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_token_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    used_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Feedback(Base):
     __tablename__ = "feedback"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["messages.tenant_id", "messages.id"],
+            ondelete="CASCADE",
+            name="fk_feedback_tenant_message",
+        ),
+        UniqueConstraint("tenant_id", "message_id", name="uq_feedback_tenant_message"),
+        CheckConstraint("rating IN (-1, 1)", name="ck_feedback_rating"),
+    )
+    __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    message_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
-    )
+    message_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    message: Mapped[Message] = relationship(back_populates="feedback")
