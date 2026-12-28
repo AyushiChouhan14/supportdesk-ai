@@ -59,14 +59,11 @@ def test_refresh_tokens_cannot_point_at_another_tenants_user() -> None:
 
 # Single-column links between tenant-owned tables that belong to later phases. Each phase
 # converts its own tables to composite (tenant_id, x_id) keys and removes them from this set.
-PENDING_SINGLE_COLUMN_LINKS = {
-    ("action_requests", "approved_by"),
-    ("action_requests", "order_item_id"),
-    ("audit_logs", "actor_id"),
-}
+PENDING_SINGLE_COLUMN_LINKS: set[tuple[str, str]] = set()
 STORE_TABLES = {"products", "product_variants", "orders", "order_items"}
 KNOWLEDGE_TABLES = {"documents", "chunks"}
 CHAT_TABLES = {"conversations", "messages", "feedback", "llm_usage", "tickets"}
+ACTION_TABLES = {"action_requests", "audit_logs"}
 
 
 def _links_between_tenant_tables():
@@ -91,9 +88,9 @@ def test_links_between_tenant_owned_tables_use_composite_tenant_keys() -> None:
     assert single_column == PENDING_SINGLE_COLUMN_LINKS
 
 
-def test_store_knowledge_and_chat_tables_only_link_through_composite_tenant_keys() -> None:
+def test_store_knowledge_chat_and_action_tables_only_link_through_composite_tenant_keys() -> None:
     for table_name, constraint in _links_between_tenant_tables():
-        if table_name in STORE_TABLES | KNOWLEDGE_TABLES | CHAT_TABLES:
+        if table_name in STORE_TABLES | KNOWLEDGE_TABLES | CHAT_TABLES | ACTION_TABLES:
             referred = constraint.referred_table.name
             columns = [element.parent.name for element in constraint.elements]
             assert columns[0] == "tenant_id" and len(columns) == 2, (
@@ -132,6 +129,49 @@ def test_one_open_ticket_per_conversation_is_a_partial_unique_index() -> None:
     assert index.unique
     assert [c.name for c in index.columns] == ["tenant_id", "conversation_id"]
     assert str(index.dialect_options["postgresql"]["where"]) == "status = 'open'"
+
+
+def test_action_request_links_clear_only_their_own_column() -> None:
+    requests = Base.metadata.tables["action_requests"]
+    actions = {c.name: c.ondelete for c in requests.foreign_key_constraints}
+    assert actions == {
+        None: "CASCADE",  # tenant_id -> tenants.id
+        "fk_action_requests_tenant_order_item": "CASCADE",
+        "fk_action_requests_tenant_requester": "CASCADE",
+        "fk_action_requests_tenant_decider": "SET NULL (decided_by)",
+        "fk_action_requests_tenant_new_variant": "RESTRICT",
+        "fk_action_requests_tenant_conversation": "SET NULL (conversation_id)",
+        "fk_action_requests_tenant_message": "SET NULL (message_id)",
+    }
+    audit = Base.metadata.tables["audit_logs"]
+    actions = {c.name: c.ondelete for c in audit.foreign_key_constraints}
+    assert actions == {
+        None: "CASCADE",  # tenant_id -> tenants.id
+        "fk_audit_logs_tenant_actor": "SET NULL (actor_id)",
+        "fk_audit_logs_tenant_action_request": "SET NULL (action_request_id)",
+    }
+
+
+def test_one_active_request_per_order_item_is_a_partial_unique_index() -> None:
+    index = next(
+        i
+        for i in Base.metadata.tables["action_requests"].indexes
+        if i.name == "uq_action_requests_one_active_per_item"
+    )
+    assert index.unique
+    assert [c.name for c in index.columns] == ["tenant_id", "order_item_id"]
+    assert str(index.dialect_options["postgresql"]["where"]) == (
+        "status IN ('pending', 'approved')"
+    )
+
+
+def test_idempotency_keys_are_unique_per_customer() -> None:
+    constraint = next(
+        c
+        for c in Base.metadata.tables["action_requests"].constraints
+        if c.name == "uq_action_requests_idempotency"
+    )
+    assert [c.name for c in constraint.columns] == ["tenant_id", "requested_by", "idempotency_key"]
 
 
 def test_money_is_stored_as_integer_paise() -> None:

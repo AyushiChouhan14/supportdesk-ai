@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react"
 import { useAuth } from "@/components/auth/auth-provider"
 import { useCurrentUser } from "@/components/auth/current-user"
 import { ApiError } from "@/lib/api"
+import { actionSchema, newIdempotencyKey } from "@/lib/schemas/actions"
 import {
   chatEventSchema,
   conversationDetailSchema,
@@ -67,12 +68,17 @@ export function useChatThread(conversationId: string) {
     queryKey: key,
     queryFn: () => request(path, conversationDetailSchema),
     retry: false,
-    // While a person is handling the chat, check for their reply. Not during a stream,
-    // which owns the cached thread until it ends.
+    // While a person is handling the chat or deciding a request, check for their reply.
+    // Not during a stream, which owns the cached thread until it ends.
     refetchInterval: (query) =>
-      query.state.data?.ticket_open && live === null ? AGENT_POLL_MS : false,
+      (query.state.data?.ticket_open || query.state.data?.action_pending) &&
+      live === null
+        ? AGENT_POLL_MS
+        : false,
   })
 
+  /** One idempotency key per proposal, so a double click or a retry sends it once. */
+  const confirmKeys = useRef(new Map<string, string>())
   const liveRef = useRef<LiveReply | null>(null)
   const [error, setError] = useState<string | null>(null)
   const controller = useRef<AbortController | null>(null)
@@ -208,6 +214,7 @@ export function useChatThread(conversationId: string) {
         status: saved.status,
         handoff_requested_at: saved.handoff_requested_at,
         ticket_open: saved.ticket_open,
+        action_pending: saved.action_pending,
       }))
     } catch {
       // The next poll or a reload shows it.
@@ -242,6 +249,8 @@ export function useChatThread(conversationId: string) {
         sources: current.sources,
         rating: null,
         created_at: new Date().toISOString(),
+        proposal: null,
+        action: null,
       }
       updateThread((t) => ({ ...t, messages: [...t.messages, partial] }))
     }
@@ -293,6 +302,49 @@ export function useChatThread(conversationId: string) {
     }
   }
 
+  /** Sends the return or exchange the assistant proposed on this reply. */
+  async function confirmRequest(message: ChatMessage) {
+    let idempotencyKey = confirmKeys.current.get(message.id)
+    if (!idempotencyKey) {
+      idempotencyKey = newIdempotencyKey()
+      confirmKeys.current.set(message.id, idempotencyKey)
+    }
+    try {
+      const created = await request("/actions", actionSchema, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({ message_id: message.id }),
+      })
+      updateThread((t) => ({
+        ...t,
+        action_pending: t.action_pending || created.status === "pending",
+        messages: t.messages.map((m) =>
+          m.id === message.id
+            ? {
+                ...m,
+                action: {
+                  id: created.id,
+                  type: created.type,
+                  status: created.status,
+                  decision_note: created.decision_note,
+                  requested_at: created.requested_at,
+                  decided_at: created.decided_at,
+                },
+              }
+            : m
+        ),
+      }))
+    } catch (cause) {
+      // Refused (already requested, no longer eligible): show the server's current view.
+      if (cause instanceof ApiError && cause.status < 500) {
+        void queryClient.invalidateQueries({ queryKey: key, exact: true })
+      }
+      throw new Error(
+        errorText(cause, "Couldn't send your request. Please try again.")
+      )
+    }
+  }
+
   async function requestPerson() {
     const updated = await request(`${path}/handoff`, conversationSchema, {
       method: "POST",
@@ -310,6 +362,7 @@ export function useChatThread(conversationId: string) {
     retry,
     stop,
     rate,
+    confirmRequest,
     requestPerson,
     dismissError: () => setError(null),
   }

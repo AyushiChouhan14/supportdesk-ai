@@ -218,6 +218,7 @@ test.describe("role layouts", () => {
   for (const [role, path] of [
     ["customer", "/admin"],
     ["customer", "/agent"],
+    ["customer", "/agent/requests"],
     ["agent", "/admin"],
     ["agent", "/admin/agents"],
     ["admin", "/account"],

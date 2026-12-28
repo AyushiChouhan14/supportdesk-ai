@@ -280,10 +280,39 @@ _ORDER_NUMBER = re.compile(r"\b[A-Za-z]{2,5}-\d{3,8}\b")
 _RECENT_LOOKUPS = re.compile(r"<recent_lookups>(.*?)</recent_lookups>", re.DOTALL)
 _CUSTOMER_MESSAGE = re.compile(r"<customer_message>\n?(.*?)\n?</customer_message>", re.DOTALL)
 _RETURN_WORDS = re.compile(r"return|exchange|wapas|wapis|vapas|badal|लौटा|वापस|बदल", re.I)
+_EXCHANGE_WORDS = re.compile(r"exchange|badal|बदल", re.I)
+# "I want to return ...", "please exchange ...", "wapas karna hai": going ahead, not asking.
+_GO_AHEAD_WORDS = re.compile(
+    r"\b(?:i\s+want|i'd\s+like|i\s+would\s+like|please|go\s+ahead|karna\s+hai|"
+    r"karni\s+hai|karwana|chahta|chahti)\b|करना\s+है",
+    re.I,
+)
+_ITEM_NUMBER = re.compile(r"\bitem\s*#?\s*(\d{1,2})\b", re.I)
+_NEW_SIZE = re.compile(r"\bsize\s+([A-Za-z0-9]{1,4})\b", re.I)
+
+
+def _mock_proposal(question: str, order_number: str) -> dict[str, object] | None:
+    if not _GO_AHEAD_WORDS.search(question):
+        return None
+    item = _ITEM_NUMBER.search(question)
+    if item is None:
+        return None
+    arguments: dict[str, object] = {
+        "order_number": order_number.upper(),
+        "item_number": int(item.group(1)),
+        "request": "return",
+    }
+    if _EXCHANGE_WORDS.search(question):
+        size = _NEW_SIZE.search(question)
+        if size is None:
+            return None
+        arguments |= {"request": "exchange", "new_size": size.group(1).upper()}
+    return arguments
 
 
 def _mock_tool_call(messages: Sequence[ChatMessage]) -> ToolCall:
-    """Picks one tool from the latest question: eligibility or status for a known order
+    """Picks one tool from the latest question: a proposal when the customer says they
+    want to return or exchange a numbered item, eligibility or status for a known order
     (named in the question or looked up earlier), otherwise the order list."""
     prompt = messages[-1].content
     asked = _CUSTOMER_MESSAGE.findall(prompt)
@@ -292,7 +321,14 @@ def _mock_tool_call(messages: Sequence[ChatMessage]) -> ToolCall:
     lookups = _RECENT_LOOKUPS.search(prompt)
     earlier = _ORDER_NUMBER.findall(lookups.group(1)) if lookups else []
     order_number = (named or earlier[-1:] or [None])[0]
-    if order_number and _RETURN_WORDS.search(question):
+    proposal = (
+        _mock_proposal(question, order_number)
+        if order_number and _RETURN_WORDS.search(question)
+        else None
+    )
+    if proposal is not None:
+        name, arguments = "propose_return_or_exchange", proposal
+    elif order_number and _RETURN_WORDS.search(question):
         name, arguments = "check_return_eligibility", {"order_number": order_number.upper()}
     elif order_number:
         name, arguments = "get_order_status", {"order_number": order_number.upper()}
@@ -322,6 +358,17 @@ def _mock_tool_summary(results: Sequence[str]) -> str:
                 sentences.append(
                     f"Item {item['item_number']} ({item['name']}) {verdict} "
                     f"{result['request']}ed: {item['explanation']}"
+                )
+        elif "proposed" in result:
+            label = f"item {result['item_number']} ({result['name']})"
+            if result["proposed"]:
+                sentences.append(
+                    f"I can set up a {result['request']} for {label}. Check the details and "
+                    "press Confirm to send it; a support agent will then review it."
+                )
+            else:
+                sentences.append(
+                    f"I can't set up a {result['request']} for {label}: {result['explanation']}"
                 )
         elif "error" in result:
             sentences.append(result.get("detail") or "I couldn't look that up.")

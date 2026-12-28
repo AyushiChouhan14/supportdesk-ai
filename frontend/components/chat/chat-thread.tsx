@@ -122,6 +122,10 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
         !handoff && (message.evidence === "weak" || message.status === "failed")
           ? chat.requestPerson
           : undefined,
+      onConfirm:
+        saved && message.proposal && !message.action
+          ? () => chat.confirmRequest(message)
+          : undefined,
     }
   }
 

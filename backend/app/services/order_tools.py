@@ -1,4 +1,5 @@
-"""Order tools the LLM can call: list_my_orders, get_order_status, check_return_eligibility.
+"""Order tools the LLM can call: list_my_orders, get_order_status, check_return_eligibility
+and propose_return_or_exchange (which only offers the customer a Confirm button).
 
 The model only supplies the arguments below, validated with Pydantic. Whose orders are
 read (tenant and customer) comes from ToolContext, built from the verified token; the
@@ -27,12 +28,16 @@ from pydantic import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.actions import ActionType
 from app.core.order_status import ORDER_NUMBER_PATTERN, OrderStatus
 from app.core.returns import check_eligibility, last_return_date, store_date
 from app.llm.providers import ToolCall
 from app.models import Order, OrderItem
+from app.repositories import actions as actions_repo
 from app.repositories import orders
+from app.schemas.actions import StoredProposal
 from app.services.ingestion import SessionFactory
+from app.services.item_eligibility import decide_item
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +116,29 @@ class CheckReturnEligibilityArgs(ToolArguments):
     def exchange_needs_item_and_size(self) -> "CheckReturnEligibilityArgs":
         if self.request == "exchange" and (self.item_number is None or self.new_size is None):
             raise ValueError("an exchange needs item_number and new_size")
+        return self
+
+
+class ProposeRequestArgs(ToolArguments):
+    order_number: OrderNumber
+    item_number: int = Field(
+        ge=1, le=50, description="Item position in the order (from get_order_status)."
+    )
+    request: Literal["return", "exchange"] = Field(
+        description="Whether the customer wants to return or exchange the item."
+    )
+    new_size: str | None = Field(
+        None,
+        pattern=r"^[A-Za-z0-9 ]{1,32}$",
+        description="For an exchange: the size the customer wants, like M or 32.",
+    )
+
+    @model_validator(mode="after")
+    def exchange_needs_size(self) -> "ProposeRequestArgs":
+        if self.request == "exchange" and self.new_size is None:
+            raise ValueError("an exchange needs new_size")
+        if self.request == "return" and self.new_size is not None:
+            raise ValueError("a return has no new_size")
         return self
 
 
@@ -272,6 +300,84 @@ async def check_return_eligibility(
     }
 
 
+# Kept out of what the model reads: _execute moves it onto the outcome.
+PROPOSAL_KEY = "_proposal"
+PROPOSAL_SHOWN = (
+    "A Confirm button is now shown with your reply. Nothing is requested until the "
+    "customer presses it; then a support agent approves or rejects the request."
+)
+
+
+async def propose_return_or_exchange(
+    session: AsyncSession, ctx: ToolContext, args: ProposeRequestArgs
+) -> dict[str, Any]:
+    order = await orders.get_by_number_for_customer(
+        session, ctx.tenant_id, ctx.customer_id, args.order_number
+    )
+    if order is None:
+        return ORDER_NOT_FOUND
+    if not 1 <= args.item_number <= len(order.items):
+        return _error(
+            "item_not_found",
+            "That order has no item with this number.",
+            item_count=len(order.items),
+        )
+    item = order.items[args.item_number - 1]
+    variant = item.variant
+    kind = ActionType(args.request)
+    base: dict[str, Any] = {
+        "order_number": order.order_number,
+        "item_number": args.item_number,
+        "name": variant.product.name,
+        "size": variant.size,
+        "request": kind.value,
+    }
+    active = await actions_repo.active_for_item(session, ctx.tenant_id, item.id)
+    if active is not None:
+        return base | {
+            "proposed": False,
+            "reason": "already_requested",
+            "explanation": f"A {active.type} request for this item is already {active.status}.",
+        }
+    decision = await decide_item(
+        session, ctx.tenant_id, order, item, kind=kind, new_size=args.new_size, now=ctx.now
+    )
+    eligibility = decision.eligibility
+    if not eligibility.eligible:
+        result = base | {
+            "proposed": False,
+            "reason": eligibility.reason.value,
+            "explanation": eligibility.explanation,
+        }
+        if decision.in_stock_sizes is not None:
+            result["in_stock_sizes"] = decision.in_stock_sizes
+        return result
+    assert eligibility.last_return_date is not None
+    new_variant = decision.new_variant
+    refund = item.price_paise * item.quantity if kind is ActionType.RETURN else None
+    proposal = StoredProposal(
+        type=kind,
+        order_number=order.order_number,
+        item_number=args.item_number,
+        product_name=variant.product.name,
+        size=variant.size,
+        colour=variant.colour,
+        quantity=item.quantity,
+        new_size=new_variant.size if new_variant else None,
+        refund_paise=refund,
+        last_return_date=eligibility.last_return_date,
+        order_item_id=item.id,
+        new_variant_id=new_variant.id if new_variant else None,
+    )
+    return base | {
+        "proposed": True,
+        "new_size": proposal.new_size,
+        "refund": format_inr(refund) if refund is not None else None,
+        "explanation": PROPOSAL_SHOWN,
+        PROPOSAL_KEY: proposal.model_dump(mode="json"),
+    }
+
+
 ToolFunction = Callable[[AsyncSession, ToolContext, Any], Awaitable[dict[str, Any]]]
 
 
@@ -317,6 +423,15 @@ TOOLS = {
             CheckReturnEligibilityArgs,
             check_return_eligibility,
         ),
+        Tool(
+            "propose_return_or_exchange",
+            "When the customer clearly wants to go ahead with returning or exchanging one "
+            "item, check it and, if allowed, show them a Confirm button. This does not "
+            "create, approve or refund anything; the customer must press Confirm and a "
+            "support agent decides.",
+            ProposeRequestArgs,
+            propose_return_or_exchange,
+        ),
     )
 }
 TOOL_SPECS = [tool.spec() for tool in TOOLS.values()]
@@ -332,6 +447,8 @@ class ToolOutcome:
     result: dict[str, Any]
     arguments: dict[str, Any] | None = None
     order_numbers: list[str] = field(default_factory=list)
+    # A return or exchange the customer may confirm (propose_return_or_exchange only).
+    proposal: dict[str, Any] | None = None
 
     def content(self) -> str:
         """The result as the tool message the model reads."""
@@ -412,8 +529,9 @@ async def _execute(
         return ToolOutcome(
             tool.name, "failed", _error("lookup_failed", "The lookup failed."), arguments
         )
+    proposal = result.pop(PROPOSAL_KEY, None)
     return ToolOutcome(
-        tool.name, result.get("error", "ok"), result, arguments, _order_numbers(result)
+        tool.name, result.get("error", "ok"), result, arguments, _order_numbers(result), proposal
     )
 
 

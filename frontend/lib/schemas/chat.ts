@@ -1,5 +1,7 @@
 import { z } from "zod"
 
+import { messageActionSchema, proposalSchema } from "@/lib/schemas/actions"
+
 /** Mirrors the server's limit (app/core/chat.py). */
 export const MAX_MESSAGE_CHARS = 2000
 
@@ -31,6 +33,10 @@ export const messageSchema = z.object({
   sources: z.array(sourceSchema),
   rating: ratingSchema.nullable(),
   created_at: z.string(),
+  /** A return or exchange the customer can confirm (assistant replies only). */
+  proposal: proposalSchema.nullable().default(null),
+  /** The request the customer confirmed from this reply's proposal. */
+  action: messageActionSchema.nullable().default(null),
 })
 export type ChatMessage = z.infer<typeof messageSchema>
 
@@ -41,6 +47,8 @@ export const conversationSchema = z.object({
   handoff_requested_at: z.string().nullable(),
   /** A person from the support team will reply here. */
   ticket_open: z.boolean(),
+  /** A confirmed return or exchange is waiting for the support team. */
+  action_pending: z.boolean().default(false),
   created_at: z.string(),
   updated_at: z.string(),
 })

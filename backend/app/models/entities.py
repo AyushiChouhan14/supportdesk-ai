@@ -22,9 +22,11 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.actions import ActionStatus, ActionType, AuditAction
 from app.core.chat import ConversationStatus, Evidence, Language, MessageStatus, Sender
 from app.core.documents import MAX_UPLOAD_BYTES, DocumentKind, DocumentStatus
 from app.core.order_status import OrderStatus
+from app.core.roles import Role
 from app.core.tickets import (
     SuggestionStatus,
     TicketCategory,
@@ -205,6 +207,7 @@ class Order(Base):
 class OrderItem(Base):
     __tablename__ = "order_items"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_order_items_tenant_id_id"),
         ForeignKeyConstraint(
             ["tenant_id", "order_id"],
             ["orders.tenant_id", "orders.id"],
@@ -403,6 +406,10 @@ class Message(Base):
             "AND sources IS NULL AND tool_calls IS NULL)",
             name="ck_messages_customer_fields",
         ),
+        CheckConstraint(
+            "proposal IS NULL OR (sender = 'assistant' AND status = 'complete')",
+            name="ck_messages_proposal",
+        ),
         Index(
             "ix_messages_tenant_conversation_created", "tenant_id", "conversation_id", "created_at"
         ),
@@ -431,6 +438,9 @@ class Message(Base):
     sources: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     # Tool calls made for this reply: name, outcome and validated arguments, not results.
     tool_calls: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    # A return or exchange the customer can confirm, built by code from the database
+    # after an eligibility check. Confirming re-reads everything; nothing here is trusted.
+    proposal: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     # clock_timestamp, not now(): two messages written in one transaction must still sort.
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
@@ -526,40 +536,159 @@ class Ticket(Base):
 
 
 class ActionRequest(Base):
+    """A customer's confirmed request to return or exchange one order item.
+
+    Created only when the customer confirms a proposal, never by the LLM. At most one
+    active (pending or approved) request per order item, enforced by a partial unique
+    index. ``requested_at`` is what the return window is judged against, so a request made
+    in time stays eligible however long it waits for an agent.
+    """
+
     __tablename__ = "action_requests"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "idempotency_key", name="uq_action_tenant_idempotency"),
+        UniqueConstraint("tenant_id", "id", name="uq_action_requests_tenant_id_id"),
+        # A repeated Confirm (double click, retry) carries the same key and finds this row.
+        UniqueConstraint(
+            "tenant_id", "requested_by", "idempotency_key", name="uq_action_requests_idempotency"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "order_item_id"],
+            ["order_items.tenant_id", "order_items.id"],
+            ondelete="CASCADE",
+            name="fk_action_requests_tenant_order_item",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "requested_by"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_action_requests_tenant_requester",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "decided_by"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL (decided_by)",
+            name="fk_action_requests_tenant_decider",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "new_variant_id"],
+            ["product_variants.tenant_id", "product_variants.id"],
+            ondelete="RESTRICT",
+            name="fk_action_requests_tenant_new_variant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            ondelete="SET NULL (conversation_id)",
+            name="fk_action_requests_tenant_conversation",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["messages.tenant_id", "messages.id"],
+            ondelete="SET NULL (message_id)",
+            name="fk_action_requests_tenant_message",
+        ),
+        CheckConstraint(f"type IN ({_sql_values(ActionType)})", name="ck_action_requests_type"),
+        CheckConstraint(
+            f"status IN ({_sql_values(ActionStatus)})", name="ck_action_requests_status"
+        ),
+        CheckConstraint("quantity > 0", name="ck_action_requests_quantity_positive"),
+        CheckConstraint(
+            "(type = 'exchange') = (new_variant_id IS NOT NULL)",
+            name="ck_action_requests_exchange_size",
+        ),
+        CheckConstraint(
+            "(type = 'return') = (refund_paise IS NOT NULL) "
+            "AND (refund_paise IS NULL OR refund_paise >= 0)",
+            name="ck_action_requests_refund",
+        ),
+        CheckConstraint(
+            "(status = 'pending') = (decided_at IS NULL)", name="ck_action_requests_decided_at"
+        ),
+        CheckConstraint(
+            "decision_note IS NULL OR status = 'rejected'", name="ck_action_requests_note"
+        ),
+        Index(
+            "uq_action_requests_one_active_per_item",
+            "tenant_id",
+            "order_item_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'approved')"),
+        ),
+        Index("ix_action_requests_tenant_status_requested", "tenant_id", "status", "requested_at"),
+        Index("ix_action_requests_tenant_conversation", "tenant_id", "conversation_id"),
+        Index("ix_action_requests_tenant_message", "tenant_id", "message_id"),
     )
+    __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    order_item_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("order_items.id", ondelete="CASCADE"), nullable=False
+    order_item_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    requested_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # The chat the proposal was made in, and the assistant message that carried it.
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    message_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    type: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=ActionStatus.PENDING.value
     )
-    type: Mapped[str] = mapped_column(String(32), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
-    approved_by: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Exchanges only: the size the customer gets instead.
+    new_variant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Returns only: the simulated refund, fixed from the order line when requested.
+    refund_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Optional reason an agent gives for a rejection; shown to the customer.
+    decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
 
 class AuditLog(Base):
+    """Append-only record of every state change to an action request."""
+
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "actor_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL (actor_id)",
+            name="fk_audit_logs_tenant_actor",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "action_request_id"],
+            ["action_requests.tenant_id", "action_requests.id"],
+            ondelete="SET NULL (action_request_id)",
+            name="fk_audit_logs_tenant_action_request",
+        ),
+        CheckConstraint(f"action IN ({_sql_values(AuditAction)})", name="ck_audit_logs_action"),
+        CheckConstraint(f"actor_role IN ({_sql_values(Role)})", name="ck_audit_logs_actor_role"),
+        Index("ix_audit_logs_tenant_action_request", "tenant_id", "action_request_id"),
+        Index("ix_audit_logs_tenant_created", "tenant_id", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    actor_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
+    # Null only once the actor's account is deleted; their role at the time is kept.
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    actor_role: Mapped[str] = mapped_column(String(16), nullable=False)
     action: Mapped[str] = mapped_column(String(64), nullable=False)
-    details: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    action_request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp()
+    )
 
 
 LLM_USAGE_STATUSES = ("ok", "stopped", "failed")

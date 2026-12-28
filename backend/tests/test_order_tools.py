@@ -97,12 +97,17 @@ def test_tool_arguments_never_include_tenant_or_customer() -> None:
         "list_my_orders",
         "get_order_status",
         "check_return_eligibility",
+        "propose_return_or_exchange",
     ]
     for spec in TOOL_SPECS:
         parameters = spec["function"]["parameters"]
         assert parameters["additionalProperties"] is False
         names = set(parameters["properties"])
         assert not names & {"tenant_id", "customer_id", "user_id", "tenant", "customer"}
+        # The model can propose, never decide: no tool approves, refunds or cancels.
+        assert not names & {"status", "approve", "approved", "refund_paise", "decision"}
+        name = spec["function"]["name"]
+        assert not any(word in name for word in ("approve", "refund", "cancel", "reject"))
 
 
 def test_money_is_formatted_from_paise_with_indian_grouping() -> None:

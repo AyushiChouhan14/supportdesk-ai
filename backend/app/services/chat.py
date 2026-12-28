@@ -310,6 +310,8 @@ class _Reply:
     found: Retrieval | None = None
     stats: CallStats | None = None
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    # The latest return or exchange a tool offered; the customer may confirm it.
+    proposal: dict[str, Any] | None = None
     saved: bool = False
 
     def sources(self, *, final: bool) -> list[SourceOut]:
@@ -348,6 +350,10 @@ class _Reply:
                 language=turn.language.value,
                 sources=sources or None,
                 tool_calls=self.tool_calls or None,
+                # Only on a finished order answer: a stopped or failed reply offers nothing.
+                proposal=self.proposal
+                if status is MessageStatus.COMPLETE and self.evidence is Evidence.TOOLS
+                else None,
             )
             session.add(message)
             await session.flush()
@@ -581,6 +587,8 @@ async def _answer_with_tools(
                 executed += 1
                 outcome = await run_tool(call, context, session_factory, call_number=requested)
             reply.tool_calls.append(outcome.record())
+            if outcome.proposal is not None:
+                reply.proposal = outcome.proposal
             results.append(ChatMessage("tool", outcome.content(), tool_call_id=call.id))
         if choice == "none":
             return  # asked to stop calling tools and didn't; whatever it wrote stands

@@ -84,11 +84,13 @@ def check_eligibility(
     current_size: str | None = None,
     new_size: str | None = None,
     stock_by_size: Mapping[str, int] | None = None,
+    quantity: int = 1,
 ) -> Eligibility:
     """Decides one item. ``now`` is passed in so the result depends only on the arguments.
 
-    For an exchange, ``new_size`` is the size wanted and ``stock_by_size`` the stock of
-    every size of the same product (same colour).
+    For an exchange, ``new_size`` is the size wanted, ``stock_by_size`` the stock of
+    every size of the same product (same colour) and ``quantity`` how many are swapped.
+    For a request already made, ``now`` is when the customer asked.
     """
     today = store_date(now)
     if order_status is OrderStatus.CANCELLED:
@@ -112,6 +114,6 @@ def check_eligibility(
             return decided(False, Reason.SIZE_NOT_OFFERED)
         if new_size == current_size:
             return decided(False, Reason.SAME_SIZE)
-        if stock[new_size] <= 0:
+        if stock[new_size] < max(quantity, 1):
             return decided(False, Reason.SIZE_OUT_OF_STOCK)
     return decided(True, Reason.ELIGIBLE)

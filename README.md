@@ -2,7 +2,7 @@
 
 # SupportDesk AI
 
-**AI customer support for fashion stores: cited policy answers, order lookups and a human handoff inbox, in English, Hindi and Hinglish.**
+**AI customer support for fashion stores: cited policy answers, order lookups, agent-approved returns and exchanges, and a human handoff inbox, in English, Hindi and Hinglish.**
 
 [![CI](https://github.com/AyushiChouhan14/supportdesk-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AyushiChouhan14/supportdesk-ai/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -14,7 +14,7 @@
 </div>
 
 Online fashion shoppers ask the same questions about returns, refunds and late parcels, often in Hinglish, and a generic chatbot either guesses or can't see their orders.
-SupportDesk AI answers policy questions only from the store's own documents, with citations, and checks the customer's orders through read-only tools, while code (not the model) decides return eligibility.
+SupportDesk AI answers policy questions only from the store's own documents, with citations, and checks the customer's orders through scoped tools, while code (not the model) decides return eligibility. Returns and exchanges are sent only when the customer presses Confirm, and a person approves them.
 When it isn't sure, a lookup fails or the customer asks for a person, it opens a ticket for a human agent, who edits an AI-drafted reply before sending it.
 
 ## Screenshots
@@ -46,8 +46,9 @@ These are built and tested today.
 | --- | --- |
 | Cited policy answers | Answers from the store's uploaded policies with numbered citations that open the source passage. Below a similarity threshold, or when the model says the sources don't answer, it says so and offers a person instead of guessing. [Details](docs/chat-and-retrieval.md) |
 | English, Hindi and Hinglish | Replies in the customer's language. Hybrid search (vector, full-text and a Hinglish glossary) finds English policies for romanized Hindi questions. |
-| Order lookups | Three read-only tools (list orders, order status, return eligibility) scoped to the signed-in customer, with at most 4 tool calls per message. [Details](docs/order-tools.md) |
+| Order lookups | Read-only tools (list orders, order status, return eligibility) scoped to the signed-in customer, with at most 4 tool calls per message. [Details](docs/order-tools.md) |
 | Return rules in code | The 14-day window (counted in India time), the innerwear rule and exchange stock checks are decided by code. The model only explains the result and can't approve refunds. |
+| Returns and exchanges | The assistant offers a return or size exchange; nothing is sent until the customer presses Confirm. Agents approve or reject from a queue. Approval rechecks eligibility under row locks (the window judged by when the customer asked), never oversells an exchange size, and writes an audit log. Idempotency keys make double clicks safe, and the database allows one open request per item. Refunds are simulated. [Details](docs/actions.md) |
 | Streaming chat | Replies stream word by word over server-sent events, with Stop, Retry, thumbs up or down, and "Talk to a person". |
 | Tickets and agent inbox | Tickets open automatically on a handoff request, a weak answer or a failed lookup, at most one open per conversation. Agents filter, assign, edit an AI-drafted reply and send it; version checks stop two agents overwriting each other. [Details](docs/tickets.md) |
 | Knowledge base admin | Admins upload PDF, Markdown or text files. Duplicates are detected by content hash, and a Celery worker chunks and embeds them in the background, with retries. [Details](docs/store-and-documents.md#documents) |
@@ -113,6 +114,7 @@ The first chat question and the first document are slower because the embedding 
 | [Support chat and retrieval](docs/chat-and-retrieval.md) | Chat API and events, hybrid search, the 0.37 evidence threshold, LLM settings and safety |
 | [Order questions](docs/order-tools.md) | Routing, the order tools and their limits, how return eligibility is decided |
 | [Tickets and agent inbox](docs/tickets.md) | Ticket triggers, triage, suggested replies, version conflicts, inbox |
+| [Returns and exchanges](docs/actions.md) | Proposals, Confirm and idempotency keys, approval locks and rechecks, stock, audit log, endpoints |
 | [Before deployment](docs/deployment.md) | What to change before running it anywhere shared |
 | [Specification](docs/SPEC.md) and [agent rules](AGENTS.md) | The product spec and the project's non-negotiable rules |
 
@@ -120,6 +122,5 @@ The first chat question and the first document are slower because the embedding 
 
 From the [specification](docs/SPEC.md), not built yet:
 
-- **Return, exchange and refund requests.** The assistant files a request, and an agent approves or rejects it. Refunds are simulated, requests carry an idempotency key, and every decision goes to an audit log.
 - **Admin metrics.** A dashboard of LLM cost, response speed and escalations (`GET /admin/metrics`). Per-reply usage is already recorded in `llm_usage`.
 - **Production hardening.** The changes listed in [Before deployment](docs/deployment.md).

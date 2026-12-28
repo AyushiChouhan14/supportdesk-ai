@@ -107,6 +107,8 @@ cd backend && RUN_MODEL_TESTS=1 .venv/bin/pytest -q tests/test_embeddings.py tes
 
 Ticket tests cover each trigger, the broker and the LLM failing, the one-open-ticket index, escalation, composite foreign keys across stores, permissions (customers, other stores, assignees from another store), version conflicts, two agents replying, the inbox filters and pages, and what the customer sees. A migration test downgrades to the previous revision, adds a waiting handoff and an old-style ticket, upgrades and checks the backfill.
 
+Return and exchange tests are described in [Returns and exchanges](actions.md#tests). The concurrency tests in `tests/test_action_concurrency.py` commit their data and send overlapping HTTP requests through the real session dependency, holding a row lock from another connection until every request is waiting on it, and delete what they created afterwards.
+
 Playwright mocks the API, including the event stream; one test replaces `fetch` with a stream that stays open so Stop can be tested mid-reply. Polling tests use Playwright's fake clock.
 
 ## New migration

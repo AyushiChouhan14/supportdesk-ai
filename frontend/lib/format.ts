@@ -33,6 +33,17 @@ export function formatDateTime(iso: string): string {
   return dateTimeFormat.format(new Date(iso))
 }
 
+/** A calendar date (YYYY-MM-DD) in store time; shown as written, not shifted by the browser. */
+export function formatDay(day: string): string {
+  const [year, month, date] = day.split("-").map(Number)
+  return new Date(Date.UTC(year, month - 1, date)).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  })
+}
+
 export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
   placed: "Order placed",
   packed: "Packed",

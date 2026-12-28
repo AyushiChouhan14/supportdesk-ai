@@ -12,6 +12,7 @@ import {
 } from "lucide-react"
 import { useId, useRef, useState } from "react"
 
+import { ProposalCard } from "@/components/chat/proposal-card"
 import { Button } from "@/components/ui/button"
 import { formatDateTime } from "@/lib/format"
 import {
@@ -75,6 +76,8 @@ type ReplyActions = {
   /** Shown when the assistant couldn't answer and no one has been asked yet. */
   onRequestPerson?: () => Promise<void>
   onRate?: (rating: Rating | null) => Promise<void>
+  /** Sends the return or exchange proposed on this reply. */
+  onConfirm?: () => Promise<void>
 }
 
 export function AssistantMessage({
@@ -86,7 +89,8 @@ export function AssistantMessage({
   message: Pick<
     ChatMessage,
     "id" | "content" | "status" | "evidence" | "sources" | "rating"
-  >
+  > &
+    Partial<Pick<ChatMessage, "proposal" | "action">>
   streaming?: boolean
   thinking?: boolean
   actions?: ReplyActions
@@ -137,6 +141,14 @@ export function AssistantMessage({
       </div>
 
       {!streaming ? <ReplyStatus message={message} /> : null}
+
+      {!streaming && message.proposal ? (
+        <ProposalCard
+          proposal={message.proposal}
+          action={message.action ?? null}
+          onConfirm={actions.onConfirm}
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
         {message.sources.length > 0 ? (

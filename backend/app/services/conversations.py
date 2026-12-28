@@ -5,12 +5,15 @@ from sqlalchemy import delete, func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.actions import ActionStatus, ActionType
 from app.core.chat import RATING_VALUES, ConversationStatus, Rating, Sender
 from app.core.errors import NotFoundError, UnprocessableError
 from app.core.tickets import TicketReason
-from app.models import Conversation, Feedback, Message, User
+from app.models import ActionRequest, Conversation, Feedback, Message, User
+from app.repositories import actions as actions_repo
 from app.repositories import conversations
 from app.repositories import tickets as tickets_repo
+from app.schemas.actions import MessageActionOut, ProposalOut
 from app.schemas.chat import (
     ConversationDetail,
     ConversationOut,
@@ -42,7 +45,26 @@ def _sources(raw: list[dict[str, Any]] | None) -> list[SourceOut]:
     return [SourceOut.model_validate(item) for item in raw or []]
 
 
-def message_out(message: Message, rating: int | None = None) -> MessageOut:
+def _proposal(raw: dict[str, Any] | None) -> ProposalOut | None:
+    return ProposalOut.model_validate(raw) if raw else None
+
+
+def _action(request: ActionRequest | None) -> MessageActionOut | None:
+    if request is None:
+        return None
+    return MessageActionOut(
+        id=request.id,
+        type=ActionType(request.type),
+        status=ActionStatus(request.status),
+        decision_note=request.decision_note,
+        requested_at=request.requested_at,
+        decided_at=request.decided_at,
+    )
+
+
+def message_out(
+    message: Message, rating: int | None = None, action: ActionRequest | None = None
+) -> MessageOut:
     return MessageOut(
         id=message.id,
         sender=Sender(message.sender),
@@ -53,26 +75,35 @@ def message_out(message: Message, rating: int | None = None) -> MessageOut:
         sources=_sources(message.sources),
         rating=_rating(rating),
         created_at=message.created_at,
+        proposal=_proposal(message.proposal),
+        action=_action(action),
     )
 
 
-def conversation_out(conversation: Conversation, ticket_open: bool = False) -> ConversationOut:
+def conversation_out(
+    conversation: Conversation, ticket_open: bool = False, action_pending: bool = False
+) -> ConversationOut:
     return ConversationOut(
         id=conversation.id,
         title=conversation.title,
         status=ConversationStatus(conversation.status),
         handoff_requested_at=conversation.handoff_requested_at,
         ticket_open=ticket_open,
+        action_pending=action_pending,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
     )
 
 
-async def _ticket_open(session: AsyncSession, conversation: Conversation) -> bool:
-    found = await tickets_repo.open_conversation_ids(
-        session, conversation.tenant_id, [conversation.id]
+async def _with_flags(session: AsyncSession, conversation: Conversation) -> ConversationOut:
+    tenant_id, ids = conversation.tenant_id, [conversation.id]
+    return conversation_out(
+        conversation,
+        ticket_open=conversation.id
+        in await tickets_repo.open_conversation_ids(session, tenant_id, ids),
+        action_pending=conversation.id
+        in await actions_repo.pending_conversation_ids(session, tenant_id, ids),
     )
-    return conversation.id in found
 
 
 async def _owned(
@@ -100,10 +131,10 @@ async def start_conversation(session: AsyncSession, customer: User) -> tuple[Con
 
 async def list_conversations(session: AsyncSession, customer: User) -> list[ConversationOut]:
     rows = await conversations.list_for_customer(session, customer.tenant_id, customer.id)
-    with_ticket = await tickets_repo.open_conversation_ids(
-        session, customer.tenant_id, [row.id for row in rows]
-    )
-    return [conversation_out(row, row.id in with_ticket) for row in rows]
+    ids = [row.id for row in rows]
+    with_ticket = await tickets_repo.open_conversation_ids(session, customer.tenant_id, ids)
+    pending = await actions_repo.pending_conversation_ids(session, customer.tenant_id, ids)
+    return [conversation_out(row, row.id in with_ticket, row.id in pending) for row in rows]
 
 
 async def get_conversation(
@@ -111,9 +142,15 @@ async def get_conversation(
 ) -> ConversationDetail:
     conversation = await _owned(session, customer, conversation_id)
     rows = await conversations.messages(session, customer.tenant_id, conversation.id)
+    requests = await actions_repo.by_messages(
+        session, customer.tenant_id, [row.id for row in rows if row.proposal is not None]
+    )
     return ConversationDetail(
-        **conversation_out(conversation, await _ticket_open(session, conversation)).model_dump(),
-        messages=[message_out(row, row.feedback.rating if row.feedback else None) for row in rows],
+        **(await _with_flags(session, conversation)).model_dump(),
+        messages=[
+            message_out(row, row.feedback.rating if row.feedback else None, requests.get(row.id))
+            for row in rows
+        ],
     )
 
 
@@ -143,7 +180,7 @@ async def request_handoff(
     await session.refresh(conversation)
     if opened.created:
         await hand_to_worker(session, enqueue_suggestion, customer.tenant_id, opened.ticket_id)
-    return conversation_out(conversation, ticket_open=True)
+    return await _with_flags(session, conversation)
 
 
 async def _rateable(session: AsyncSession, customer: User, message_id: uuid.UUID) -> Message:

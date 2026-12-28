@@ -12,6 +12,7 @@ from app.core.chat import (
     Rating,
     Sender,
 )
+from app.schemas.actions import MessageActionOut, ProposalOut
 
 
 class SourceOut(BaseModel):
@@ -35,6 +36,10 @@ class MessageOut(BaseModel):
     sources: list[SourceOut]
     rating: Rating | None
     created_at: datetime
+    # A return or exchange the customer can confirm (assistant replies only).
+    proposal: ProposalOut | None = None
+    # The request confirmed from this reply's proposal, if any.
+    action: MessageActionOut | None = None
 
 
 class ConversationOut(BaseModel):
@@ -44,6 +49,8 @@ class ConversationOut(BaseModel):
     handoff_requested_at: datetime | None
     # A support agent will follow up here; the page polls for their reply meanwhile.
     ticket_open: bool
+    # A confirmed return or exchange is waiting for an agent; the page polls meanwhile.
+    action_pending: bool
     created_at: datetime
     updated_at: datetime
 

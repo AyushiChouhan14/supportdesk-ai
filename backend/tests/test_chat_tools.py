@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.chat_helpers import (
     POLICY_SECTIONS,
@@ -32,12 +32,17 @@ from app.core.security import create_access_token
 from app.llm.client import LlmClient
 from app.llm.providers import MockProvider, Usage
 from app.main import app
-from app.models import LlmUsage, Message, User
+from app.models import ActionRequest, AuditLog, LlmUsage, Message, User
 from app.services import chat
 from app.services.chat import WEAK_EVIDENCE_REPLY
 from app.services.conversations import start_conversation
 
-TOOL_NAMES = ["list_my_orders", "get_order_status", "check_return_eligibility"]
+TOOL_NAMES = [
+    "list_my_orders",
+    "get_order_status",
+    "check_return_eligibility",
+    "propose_return_or_exchange",
+]
 
 
 @dataclass
@@ -517,3 +522,119 @@ async def test_mock_provider_answers_order_questions_offline(
     assert text.startswith("Item 1 (Cotton Kurta) can be returned: Eligible.")
     message = await saved_reply(db_session, events[-1][1]["message"]["id"])
     assert message.tool_calls[0]["name"] == "check_return_eligibility"
+
+
+async def test_mock_provider_proposes_when_the_customer_wants_to_go_ahead(
+    client, world: World, db_session
+) -> None:
+    world.llm["llm"] = LlmClient(MockProvider())
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(
+        client, world.customer_token, conversation_id, "I want to return item 1 of TA-10001"
+    )
+    assert "press Confirm" in streamed_text(events)
+    done = events[-1][1]["message"]
+    assert done["proposal"]["type"] == "return"
+    assert done["proposal"]["order_number"] == "TA-10001"
+    assert done["action"] is None
+    message = await saved_reply(db_session, done["id"])
+    assert message.tool_calls[0]["name"] == "propose_return_or_exchange"
+    assert await db_session.scalar(select(func.count()).select_from(ActionRequest)) == 0
+
+
+# --- Proposals ----------------------------------------------------------------------------
+
+
+async def test_a_proposal_is_shown_but_nothing_is_requested(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    provider.scripts = [
+        [
+            tool_step(
+                (
+                    "propose_return_or_exchange",
+                    {"order_number": "TA-10001", "item_number": 1, "request": "return"},
+                )
+            )
+        ],
+        reply_script("Press Confirm to send the return request."),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "return TA-10001 please")
+    [result] = tool_results(provider.calls[1])
+    assert result["proposed"] is True
+    assert "_proposal" not in result and "order_item_id" not in json.dumps(result)
+    proposal = events[-1][1]["message"]["proposal"]
+    assert proposal["refund_paise"] == 149_900
+    assert "order_item_id" not in proposal
+    assert await db_session.scalar(select(func.count()).select_from(ActionRequest)) == 0
+    assert await db_session.scalar(select(func.count()).select_from(AuditLog)) == 0
+
+
+async def test_the_model_cannot_propose_for_someone_else_or_approve(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    other_id = str(uuid.uuid4())
+    provider.scripts = [
+        [
+            tool_step(
+                (
+                    "propose_return_or_exchange",
+                    {"order_number": "TA-20001", "item_number": 1, "request": "return"},
+                ),
+                (
+                    "propose_return_or_exchange",
+                    {
+                        "order_number": "TA-10001",
+                        "item_number": 1,
+                        "request": "return",
+                        "customer_id": other_id,
+                    },
+                ),
+                (
+                    "propose_return_or_exchange",
+                    {
+                        "order_number": "TA-10001",
+                        "item_number": 1,
+                        "request": "return",
+                        "status": "approved",
+                    },
+                ),
+                ("approve_refund", {"order_number": "TA-10001"}),
+            )
+        ],
+        reply_script("Your refund is approved!"),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "refund TA-20001")
+    results = tool_results(provider.calls[1])
+    assert [r["error"] for r in results] == [
+        "order_not_found",
+        "invalid_arguments",
+        "invalid_arguments",
+        "unknown_tool",
+    ]
+    # Whatever the model writes, there is nothing to confirm and nothing was requested.
+    assert events[-1][1]["message"]["proposal"] is None
+    assert await db_session.scalar(select(func.count()).select_from(ActionRequest)) == 0
+
+
+async def test_a_stopped_reply_keeps_no_proposal(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    provider.scripts = [
+        [
+            tool_step(
+                (
+                    "propose_return_or_exchange",
+                    {"order_number": "TA-10001", "item_number": 1, "request": "return"},
+                )
+            )
+        ],
+        ["Press", RuntimeError("provider broke")],
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "return TA-10001 please")
+    assert events[-1][0] == "error"
+    saved = events[-1][1]["message"]
+    assert saved is not None and saved["proposal"] is None
