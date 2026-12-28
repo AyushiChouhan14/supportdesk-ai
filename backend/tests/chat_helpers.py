@@ -125,6 +125,8 @@ class ScriptedProvider:
     # (tool names offered, tool_choice) for each call; ([], None) when none were offered.
     offers: list[tuple[list[str], str | None]] = field(default_factory=list)
     closed: int = 0
+    # Pauses (float steps) reached so far, so a test can act while the model is writing.
+    sleeps: int = 0
 
     async def stream(
         self,
@@ -144,6 +146,7 @@ class ScriptedProvider:
                 if isinstance(step, Exception):
                     raise step
                 if isinstance(step, float):
+                    self.sleeps += 1
                     await anyio.sleep(step)
                 elif isinstance(step, Usage | ToolCalls):
                     yield step

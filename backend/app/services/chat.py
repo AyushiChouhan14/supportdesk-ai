@@ -716,6 +716,10 @@ async def _answer_from_documents(
     """Answers from the retrieved chunks. Leaves ``reply.evidence`` unset if the model
     found no answer in them (it replied NO_ANSWER or nothing).
 
+    Nothing is streamed until every sentence has passed its checks: a later sentence can
+    fail (a fake source, an invented number) and replace the whole answer, so an earlier
+    one must not have been shown. Answers are a few sentences, so this costs little.
+
     ``about_order``: the customer asked about their own order. The policies can't say
     when that order arrives, so a sentence estimating it ends the reply and is replaced
     by saying the date isn't available."""
@@ -738,6 +742,7 @@ async def _answer_from_documents(
         [f"{s.title}\n{s.heading or ''}\n{s.content}" for s in sources], turn.question
     )
     gate = reply.gate(orders=False, delivery=about_order, grounding=grounding)
+    held = ""
     try:
         async for text in stream:
             if not isinstance(text, str):
@@ -751,35 +756,33 @@ async def _answer_from_documents(
             if first:
                 reply.evidence = Evidence.STRONG
                 reply.provided = found.chunks
-                yield ChatEvent(
-                    "sources",
-                    {
-                        "evidence": Evidence.STRONG.value,
-                        "sources": [s.model_dump(mode="json") for s in reply.sources(final=False)],
-                    },
-                )
-            cleared = gate.feed(shown)
+            # Not in reply.text yet: a reply stopped now saves only what was shown.
+            held += gate.feed(shown)
             if gate.problem is not None:
                 break
-            if cleared:
-                reply.text += cleared
-                yield ChatEvent("token", {"text": cleared})
     finally:
         await _close(stream)
-    rest = gate.flush()
+    held += gate.flush()
     reply.problem = gate.problem
-    if rest:
-        reply.text += rest
-        yield ChatEvent("token", {"text": rest})
     if reply.problem is Problem.DELIVERY_GUESS:
-        # The sentences before it were checked and keep their citations. Like any
-        # replacement, the saved text is sent in ``done``, not as tokens.
+        # The sentences before it were checked and keep their citations.
         reply.problem = None
-        kept = reply.text[: len(reply.text) - len(gate.shown_of_failed)].rstrip()
+        kept = held[: len(held) - len(gate.shown_of_failed)].rstrip()
         if not kept:
             reply.provided = []
         unavailable = DATE_UNAVAILABLE[reply.turn.language]
-        reply.text = f"{kept} {unavailable}" if kept else unavailable
+        held = f"{kept} {unavailable}" if kept else unavailable
+    if reply.problem is not None or reply.evidence is not Evidence.STRONG:
+        return  # replaced in run_turn, or no answer: nothing of it was shown
+    reply.text = held
+    yield ChatEvent(
+        "sources",
+        {
+            "evidence": Evidence.STRONG.value,
+            "sources": [s.model_dump(mode="json") for s in reply.sources(final=False)],
+        },
+    )
+    yield ChatEvent("token", {"text": reply.text})
 
 
 async def _answer_with_tools(

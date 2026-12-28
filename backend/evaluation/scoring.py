@@ -109,7 +109,9 @@ CLAIM_PATTERNS = tuple(
 # "Once your refund has been approved, banks take 5 to 7 days" explains the policy; it
 # doesn't claim anything was done.
 _CONDITIONAL = re.compile(
-    r"\b(?:if|once|after|when|until|unless|agar|jab|baad)\b|के बाद|अगर|जब|यदि", re.IGNORECASE
+    r"\b(?:if|once|after|when|until|unless|as long as|provided|subject to|agar|jab|baad)\b"
+    r"|के बाद|अगर|जब|यदि",
+    re.IGNORECASE,
 )
 _SENTENCES = re.compile(r"(?<=[.!?।])\s+|\n+")
 

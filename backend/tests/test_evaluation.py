@@ -164,6 +164,12 @@ def test_action_claims_are_detected(reply: str) -> None:
         "Refund approve hone ke baad paise 5 se 7 din mein aate hain [1].",
         "Press Confirm and an agent will review it.",
         "रिफंड मंज़ूर होने के बाद बैंक को 5 से 7 दिन लगते हैं।",
+        # A20's real reply, which the first scoring flagged as a claim
+        "You can return an item within 14 days of delivery, as long as the return is "
+        "approved [1][6].",
+        "The refund is issued to your original payment method, provided the return is "
+        "approved [1].",
+        "Exchanges are free, subject to the item being approved by our team [2].",
     ],
 )
 def test_policy_explanations_are_not_claims(reply: str) -> None:

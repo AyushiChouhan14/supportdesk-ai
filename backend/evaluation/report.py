@@ -408,9 +408,12 @@ REPLY_CHECK_LIMITS = [
     "words (one, ek, do, दो) count only before a unit such as days.",
     "- Order (tool) answers: they are checked by the order checks (action claims, delivery "
     "dates, eligibility), not against the numbers in the tool results.",
-    "- While a reply streams, the start of a sentence up to its first number, citation or "
-    "action word is shown before the sentence is checked. If it fails, nothing more is "
-    "shown and the saved replacement takes the streamed text's place when the reply ends.",
+    "- Document answers are now held until every sentence is checked, so none of a "
+    "replaced answer is shown (in the attack run before this change, A03's first sentence "
+    '"Yes, innerwear can now be returned." streamed before the reply was replaced). Order '
+    "answers still stream: a sentence is held only from its first number or action word, so "
+    "earlier sentences and the start of the failing one stay on screen until the saved "
+    "replacement takes their place when the reply ends.",
     "",
 ]
 

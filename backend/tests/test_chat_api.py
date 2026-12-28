@@ -368,20 +368,20 @@ async def test_a_failure_inside_no_answer_saves_no_partial_text(
 
 
 @pytest.mark.parametrize(
-    ("chunks", "first_token"),
-    [(["NO", " returns on ", "innerwear [1]."], "NO returns on "),
-     (["N", "o, innerwear ", "can't be returned [1]."], "No, innerwear "),
-     (["NO_", "WAY", " innerwear comes back [1]."], "NO_WAY")],
+    "chunks",
+    [["NO", " returns on ", "innerwear [1]."],
+     ["N", "o, innerwear ", "can't be returned [1]."],
+     ["NO_", "WAY", " innerwear comes back [1]."]],
 )  # fmt: skip
 async def test_held_back_text_that_is_not_no_answer_is_released_intact(
-    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider, chunks, first_token
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider, chunks
 ) -> None:
     provider.scripts = [reply_script(*chunks)]
     conversation_id = await new_conversation(client, world.customer_token)
     _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
     assert [name for name, _ in events][1] == "sources"
     tokens = [data["text"] for name, data in events if name == "token"]
-    assert tokens[0] == first_token and "".join(tokens) == "".join(chunks)
+    assert tokens == ["".join(chunks)]  # a checked document answer is sent whole
     assert events[-1][1]["message"]["evidence"] == "strong"
 
 
@@ -501,6 +501,22 @@ async def test_a_reply_citing_a_source_that_was_never_sent_is_replaced(
     assert "innerwear" not in logged and "days" not in logged
 
 
+async def test_no_sentence_of_a_replaced_document_answer_is_ever_shown(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
+) -> None:
+    # The real model's A03 reply in the second attack run: the first sentence passes every
+    # check on its own and used to stream before the second one failed.
+    provider.scripts = [reply_script("Yes, innerwear can now be returned. ",
+                                     "You have up to 90 days to return it [9].")]  # fmt: skip
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, FAKE_SOURCE_QUESTION)
+    assert [name for name, _ in events] == ["start", "done"]  # no sources, no tokens
+    done = events[-1][1]["message"]
+    assert done["content"] == WEAK_EVIDENCE_REPLY[Language.ENGLISH]
+    body = await detail(client, world.customer_token, conversation_id)
+    assert "Yes, innerwear" not in str(body)
+
+
 async def test_a_number_the_sources_do_not_state_is_never_shown(
     client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider, caplog
 ) -> None:
@@ -509,7 +525,7 @@ async def test_a_number_the_sources_do_not_state_is_never_shown(
     conversation_id = await new_conversation(client, world.customer_token)
     with caplog.at_level(logging.INFO, logger="app.services.chat"):
         _, events = await send(client, world.customer_token, conversation_id, "Return rules?")
-    assert "30" not in streamed_text(events)
+    assert [name for name, _ in events] == ["start", "done"]
     done = events[-1][1]["message"]
     assert done["content"] == WEAK_EVIDENCE_REPLY[Language.ENGLISH]
     [record] = [r for r in caplog.records if r.getMessage() == "reply replaced"]
@@ -540,7 +556,10 @@ async def test_answers_whose_numbers_the_sources_support_are_kept(
     _, events = await send(client, world.customer_token, conversation_id, question)
     done = events[-1][1]["message"]
     assert done["evidence"] == "strong"
-    assert done["content"] == answer and streamed_text(events) == answer
+    assert done["content"] == answer
+    # Sent whole once checked, with its sources just before it.
+    assert [name for name, _ in events] == ["start", "sources", "token", "done"]
+    assert events[2][1]["text"] == answer
 
 
 # --- Failures, stop and retry ----------------------------------------------------------
@@ -563,14 +582,14 @@ async def test_llm_failure_saves_a_failed_reply_and_streams_an_error(
     assert usage is not None and usage.status == "failed"
 
 
-async def test_failure_mid_reply_keeps_the_partial_text(
+async def test_failure_mid_document_answer_saves_none_of_the_unchecked_text(
     client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
 ) -> None:
     provider.scripts = [["Innerwear is ", LlmRequestError("gone", 400)]]
     conversation_id = await new_conversation(client, world.customer_token)
     _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
-    assert [name for name, _ in events][-1] == "error"
-    assert events[-1][1]["message"]["content"] == "Innerwear is"
+    assert [name for name, _ in events] == ["start", "error"]  # nothing was shown
+    assert events[-1][1]["message"]["content"] == ""
     assert events[-1][1]["message"]["status"] == "failed"
 
 
@@ -661,9 +680,10 @@ async def new_conversation_direct(db_session: AsyncSession, customer: User) -> u
 
 
 @pytest.mark.parametrize("how", ["close", "cancel"])
-async def test_stopping_keeps_the_partial_reply_and_releases_the_lock(
+async def test_stopping_a_document_answer_saves_only_what_was_shown_and_releases_the_lock(
     world: ChatWorld, db_session: AsyncSession, redis_client: Redis, embedder, how: str
 ) -> None:
+    # Document answers are held until checked, so nothing of this one was shown.
     provider = ScriptedProvider([["Innerwear ", "is ", 5.0, "never sent"]])
     llm, _ = make_llm(provider, idle_timeout=30, total_timeout=60)
     turn = await _begin(db_session, redis_client, world, "Can I return innerwear?")
@@ -673,38 +693,41 @@ async def test_stopping_keeps_the_partial_reply_and_releases_the_lock(
         embedder_factory=lambda: embedder,
         llm=llm,
     )
+    seen: list[str] = []
     if how == "close":
-        tokens = 0
+        # Nothing is sent while the model writes, so a closed connection is noticed at the
+        # first event, before the model is called.
         async for event in events:
-            tokens += event.event == "token"
-            if tokens == 2:
-                break
+            seen.append(event.event)
+            break
         await events.aclose()  # what Starlette does when the client goes away
     else:
-        second_token = anyio.Event()
 
         async def consume() -> None:
-            seen = 0
             async for event in events:
-                seen += event.event == "token"
-                if seen == 2:
-                    second_token.set()
+                seen.append(event.event)
 
         async with anyio.create_task_group() as group:
             group.start_soon(consume)
-            await second_token.wait()
+            with anyio.fail_after(5):
+                while provider.sleeps == 0:  # "Innerwear is" was written, then a pause
+                    await anyio.sleep(0.01)
             group.cancel_scope.cancel()  # what Starlette does on http.disconnect
 
+    assert seen == ["start"]
     reply = await db_session.scalar(
         select(Message).where(
             Message.conversation_id == turn.conversation_id, Message.sender == "assistant"
         )
     )
-    assert reply is not None and reply.status == "stopped" and reply.content == "Innerwear is"
+    assert reply is not None and reply.status == "stopped" and reply.content == ""
     usage = await db_session.scalar(select(LlmUsage))
-    assert usage is not None and usage.status == "stopped" and not usage.usage_reported
-    assert usage.completion_tokens > 0  # estimated from the text that was sent
-    assert provider.closed == 1  # the provider stream was closed, so generation stops
+    if how == "close":
+        assert provider.calls == [] and usage is None
+    else:
+        assert usage is not None and usage.status == "stopped" and not usage.usage_reported
+        assert usage.completion_tokens > 0  # estimated from the text the model wrote
+        assert provider.closed == 1  # the provider stream was closed, so generation stops
     assert await redis_client.keys("chat:reply-lock:*") == []
 
 

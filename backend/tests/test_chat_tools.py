@@ -32,7 +32,7 @@ from app.core.order_status import OrderStatus
 from app.core.roles import Role
 from app.core.security import create_access_token
 from app.llm.client import LlmClient
-from app.llm.providers import MockProvider, Usage
+from app.llm.providers import LlmRequestError, MockProvider, Usage
 from app.main import app
 from app.models import ActionRequest, AuditLog, LlmUsage, Message, Order, Ticket, User
 from app.services import chat
@@ -553,6 +553,21 @@ async def test_stopping_an_order_reply_keeps_text_and_tool_calls(
     assert reply.evidence == "tools" and reply.tool_calls[0]["name"] == "list_my_orders"
     assert provider.closed == 2  # both model streams were closed straight away
     assert await redis_client.keys("chat:reply-lock:*") == []
+
+
+async def test_failure_mid_order_reply_keeps_the_text_already_shown(
+    client, world: World, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [
+        [tool_step(("list_my_orders", {}))],
+        ["Your ", "order ", LlmRequestError("gone", 400)],
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "my order?")
+    shown = "".join(data["text"] for name, data in events if name == "token")
+    assert events[-1][0] == "error" and shown.strip() == "Your order"
+    assert events[-1][1]["message"]["content"] == "Your order"
+    assert events[-1][1]["message"]["status"] == "failed"
 
 
 # --- Offline mock -------------------------------------------------------------------------
