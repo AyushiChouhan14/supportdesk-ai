@@ -1,7 +1,8 @@
 "use client"
 
-import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useEffect, useRef, useState } from "react"
+import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query"
+import { useEffect, useMemo, useRef, useState } from "react"
+import type { z } from "zod"
 
 import { useAuth } from "@/components/auth/auth-provider"
 import { useCurrentUser } from "@/components/auth/current-user"
@@ -41,8 +42,40 @@ export function conversationsKey(user: User) {
   return ["tenant", user.tenant.id, "user", user.id, "conversations"] as const
 }
 
-function threadKey(user: User, conversationId: string) {
-  return [...conversationsKey(user), conversationId] as const
+/** Who is chatting and how their requests are sent: a signed-in customer or a guest. */
+export type ChatClient = {
+  /** Query key for this person's conversation list; threads are cached under it. */
+  scope: QueryKey
+  /** "/conversations" for customers, "/widget/conversations" for widget guests. */
+  basePath: string
+  /** Guests get no ratings, no handoff and no order requests. */
+  guest: boolean
+  request: <T>(
+    path: string,
+    schema: z.ZodType<T>,
+    init?: RequestInit
+  ) => Promise<T>
+  requestNoContent: (path: string, init?: RequestInit) => Promise<void>
+  stream: (
+    path: string,
+    init?: RequestInit
+  ) => Promise<ReadableStream<Uint8Array>>
+}
+
+export function useCustomerChatClient(): ChatClient {
+  const user = useCurrentUser()
+  const { request, requestNoContent, stream } = useAuth()
+  return useMemo(
+    () => ({
+      scope: conversationsKey(user),
+      basePath: "/conversations",
+      guest: false,
+      request,
+      requestNoContent,
+      stream,
+    }),
+    [user, request, requestNoContent, stream]
+  )
 }
 
 function errorText(error: unknown, fallback: string) {
@@ -55,12 +88,11 @@ function withQuestion(messages: ChatMessage[], question: ChatMessage) {
   return index === -1 ? [...messages, question] : messages.slice(0, index + 1)
 }
 
-export function useChatThread(conversationId: string) {
-  const user = useCurrentUser()
-  const { request, requestNoContent, stream } = useAuth()
+export function useChatThread(conversationId: string, client: ChatClient) {
+  const { request, requestNoContent, stream } = client
   const queryClient = useQueryClient()
-  const key = threadKey(user, conversationId)
-  const path = `/conversations/${encodeURIComponent(conversationId)}`
+  const key = [...client.scope, conversationId]
+  const path = `${client.basePath}/${encodeURIComponent(conversationId)}`
 
   const [live, setLiveState] = useState<LiveReply | null>(null)
 
@@ -98,10 +130,7 @@ export function useChatThread(conversationId: string) {
       current ? change(current) : current
     )
   const refreshList = () =>
-    void queryClient.invalidateQueries({
-      queryKey: conversationsKey(user),
-      exact: true,
-    })
+    void queryClient.invalidateQueries({ queryKey: client.scope, exact: true })
 
   // Leaving the page stops the reply; the server keeps what was written so far.
   useEffect(() => () => controller.current?.abort(), [])

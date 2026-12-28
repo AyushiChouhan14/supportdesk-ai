@@ -43,10 +43,14 @@ class TenantSeed:
     sku_prefix: str
     email_domain: str
     price_percent: int
+    # Sites allowed to embed the chat widget: the local demo page (make widget-demo).
+    widget_origins: tuple[str, ...] = ()
 
+
+DEMO_WIDGET_ORIGINS = ("http://localhost:8080", "http://127.0.0.1:8080")
 
 TENANTS = (
-    TenantSeed("Drapeo", "drapeo", "DRP", "drapeo.demo", 100),
+    TenantSeed("Drapeo", "drapeo", "DRP", "drapeo.demo", 100, DEMO_WIDGET_ORIGINS),
     TenantSeed("Saanjh Studio", "saanjh", "SNJ", "saanjh.demo", 110),
 )
 
@@ -231,6 +235,7 @@ class _Seeder:
         self.now = now
         self.created = 0
         self.updated = 0
+        self.origins_added = 0
         self.new_documents: list[Document] = []
 
     def add(self, *rows: object) -> None:
@@ -240,8 +245,20 @@ class _Seeder:
     async def tenant(self, spec: TenantSeed) -> Tenant:
         tenant = await self.session.scalar(select(Tenant).where(Tenant.slug == spec.slug))
         if tenant is None:
-            tenant = Tenant(name=spec.name, slug=spec.slug, widget_key=secrets.token_urlsafe(24))
+            tenant = Tenant(
+                name=spec.name,
+                slug=spec.slug,
+                widget_key=secrets.token_urlsafe(24),
+                widget_allowed_origins=list(spec.widget_origins),
+            )
             self.add(tenant)
+            await self.session.flush()
+            return tenant
+        # Only adds missing demo origins; origins an admin added are kept.
+        missing = [o for o in spec.widget_origins if o not in tenant.widget_allowed_origins]
+        if missing:
+            tenant.widget_allowed_origins = [*tenant.widget_allowed_origins, *missing]
+            self.origins_added += len(missing)
             await self.session.flush()
         return tenant
 
@@ -413,7 +430,8 @@ async def seed(
 
     Rows are matched by natural keys (tenant slug, email, SKU, order number, policy title),
     so running it again never duplicates data. The only rows it changes are policy
-    documents whose file in POLICY_DIR was edited: the text is replaced in place. New and
+    documents whose file in POLICY_DIR was edited (the text is replaced in place) and the
+    widget's allowed origins, which get any missing demo origins. New and
     updated policy documents are queued for ingestion with ``enqueue`` after commit;
     without it they stay queued.
     """
@@ -445,7 +463,7 @@ async def seed(
             await enqueue_or_mark_failed(session, enqueue, document)
     if seeder.updated:
         logger.info("seed updated policy documents", extra={"documents": seeder.updated})
-    return seeder.created > 0 or seeder.updated > 0
+    return seeder.created > 0 or seeder.updated > 0 or seeder.origins_added > 0
 
 
 async def main() -> None:

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Request, Response, status
 from fastapi.responses import JSONResponse
 
-from app.api.deps import AppSettings, CurrentUser, DbSession, RedisClient
+from app.api.deps import AppSettings, ClientIp, CurrentUser, DbSession, RedisClient
 from app.core.config import Settings
 from app.core.errors import AuthenticationError
 from app.schemas.auth import (
@@ -66,13 +66,12 @@ async def register(
 @router.post("/login", response_model=TokenResponse)
 async def login(
     body: LoginRequest,
-    request: Request,
     response: Response,
     session: DbSession,
     redis: RedisClient,
     settings: AppSettings,
+    client_ip: ClientIp,
 ) -> TokenResponse:
-    client_ip = request.client.host if request.client else "unknown"
     issued = await auth.login(session, redis, settings, body, client_ip=client_ip)
     return _session_response(response, settings, issued)
 

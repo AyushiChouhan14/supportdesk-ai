@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import delete, exists, select
+from sqlalchemy import ColumnElement, Select, delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -37,24 +37,47 @@ async def get_for_customer(
     return await session.scalar(stmt)
 
 
-async def latest_empty(
-    session: AsyncSession, tenant_id: uuid.UUID, customer_id: uuid.UUID
+async def get_for_guest(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    guest_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    *,
+    for_update: bool = False,
 ) -> Conversation | None:
+    stmt = select(Conversation).where(
+        Conversation.tenant_id == tenant_id,
+        Conversation.guest_id == guest_id,
+        Conversation.id == conversation_id,
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return await session.scalar(stmt)
+
+
+def _latest_empty(tenant_id: uuid.UUID, *owner: ColumnElement[bool]) -> Select[tuple[Conversation]]:
     has_messages = exists().where(
         Message.tenant_id == Conversation.tenant_id,
         Message.conversation_id == Conversation.id,
     )
-    stmt = (
+    return (
         select(Conversation)
-        .where(
-            Conversation.tenant_id == tenant_id,
-            Conversation.customer_id == customer_id,
-            ~has_messages,
-        )
+        .where(Conversation.tenant_id == tenant_id, *owner, ~has_messages)
         .order_by(Conversation.created_at.desc())
         .limit(1)
     )
-    return await session.scalar(stmt)
+
+
+async def latest_empty(
+    session: AsyncSession, tenant_id: uuid.UUID, customer_id: uuid.UUID
+) -> Conversation | None:
+    return await session.scalar(_latest_empty(tenant_id, Conversation.customer_id == customer_id))
+
+
+async def latest_empty_for_guest(
+    session: AsyncSession, tenant_id: uuid.UUID, guest_id: uuid.UUID
+) -> Conversation | None:
+    return await session.scalar(_latest_empty(tenant_id, Conversation.guest_id == guest_id))
 
 
 async def messages(

@@ -11,7 +11,7 @@ from tests.documents_helpers import session_factory_for, upload_storage
 from app.core.config import get_settings
 from app.core.order_status import OrderStatus
 from app.core.security import verify_password
-from app.db.seed import POLICIES, POLICY_DIR, SeedError, seed
+from app.db.seed import DEMO_WIDGET_ORIGINS, POLICIES, POLICY_DIR, SeedError, seed
 from app.llm.embeddings import FakeEmbedder
 from app.models import Chunk, Document, Order, OrderItem, Product, ProductVariant, Tenant, User
 from app.services.ingestion import ingest_document
@@ -140,6 +140,26 @@ async def test_seed_is_idempotent(db_session) -> None:
         select(func.count()).select_from(Tenant).where(Tenant.slug == "drapeo")
     )
     assert count == 1
+
+
+async def test_seed_allows_the_widget_demo_page_for_drapeo_only(db_session) -> None:
+    await seed(db_session, seed_settings())
+    drapeo = await db_session.scalar(select(Tenant).where(Tenant.slug == "drapeo"))
+    saanjh = await db_session.scalar(select(Tenant).where(Tenant.slug == "saanjh"))
+    assert drapeo.widget_allowed_origins == list(DEMO_WIDGET_ORIGINS)
+    assert saanjh.widget_allowed_origins == []
+
+    # An admin's origins are kept; only missing demo origins come back.
+    drapeo.widget_allowed_origins = ["https://shop.drapeo.example", DEMO_WIDGET_ORIGINS[1]]
+    await db_session.flush()
+    assert await seed(db_session, seed_settings()) is True
+    await db_session.refresh(drapeo)
+    assert drapeo.widget_allowed_origins == [
+        "https://shop.drapeo.example",
+        DEMO_WIDGET_ORIGINS[1],
+        DEMO_WIDGET_ORIGINS[0],
+    ]
+    assert await seed(db_session, seed_settings()) is False
 
 
 async def test_seed_completes_a_partially_seeded_tenant(db_session) -> None:

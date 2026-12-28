@@ -17,7 +17,14 @@ export const sourceSchema = z.object({
 })
 export type Source = z.infer<typeof sourceSchema>
 
-export const evidenceSchema = z.enum(["strong", "weak", "none", "tools"])
+/** `sign_in`: a widget guest asked about an order and was asked to sign in. */
+export const evidenceSchema = z.enum([
+  "strong",
+  "weak",
+  "none",
+  "tools",
+  "sign_in",
+])
 export type Evidence = z.infer<typeof evidenceSchema>
 
 export const ratingSchema = z.enum(["up", "down"])

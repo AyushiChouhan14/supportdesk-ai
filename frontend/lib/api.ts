@@ -52,10 +52,15 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
   } catch {
     // Keep the generic message for non-JSON bodies.
   }
-  if (response.status === 429) {
+  // Only a vague "try again later" is made specific; other limits explain themselves.
+  const vague = /try again later\.$/i
+  if (response.status === 429 && vague.test(message)) {
     const retryAfter = Number(response.headers.get("Retry-After"))
     if (Number.isFinite(retryAfter) && retryAfter > 0) {
-      message = `Too many attempts. Try again in ${Math.ceil(retryAfter / 60)} min.`
+      const wait = `try again in ${Math.ceil(retryAfter / 60)} min.`
+      message = message.replace(vague, (match) =>
+        match[0] === "T" ? wait.replace("t", "T") : wait
+      )
     }
   }
   return new ApiError(message, response.status)

@@ -19,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.actions import ActionStatus, ActionType, AuditAction
@@ -34,17 +34,29 @@ from app.core.tickets import (
     TicketReason,
     TicketStatus,
 )
+from app.core.widget import MAX_ALLOWED_ORIGINS
 from app.db.base import Base
 from app.llm.embeddings import EMBEDDING_DIMENSION
 
 
 class Tenant(Base):
     __tablename__ = "tenants"
+    __table_args__ = (
+        CheckConstraint(
+            f"cardinality(widget_allowed_origins) <= {MAX_ALLOWED_ORIGINS}",
+            name="ck_tenants_widget_allowed_origins",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    # Public: it's in the store's page source. It only lets guests ask policy questions.
     widget_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    # Sites allowed to show the widget (CSP frame-ancestors). Empty: nowhere.
+    widget_allowed_origins: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     users: Mapped[list["User"]] = relationship(back_populates="tenant")
@@ -343,7 +355,16 @@ class Conversation(Base):
             "status <> 'handoff_requested' OR handoff_requested_at IS NOT NULL",
             name="ck_conversations_handoff_requested_at",
         ),
+        # Exactly one owner: a signed-in customer, or a widget guest.
+        CheckConstraint(
+            "(customer_id IS NULL) <> (guest_id IS NULL)", name="ck_conversations_owner"
+        ),
+        # Guests can't ask for a person, so their conversations never wait for one.
+        CheckConstraint(
+            "guest_id IS NULL OR status = 'open'", name="ck_conversations_guest_status"
+        ),
         Index("ix_conversations_tenant_customer_updated", "tenant_id", "customer_id", "updated_at"),
+        Index("ix_conversations_tenant_guest_updated", "tenant_id", "guest_id", "updated_at"),
     )
     __mapper_args__ = {"eager_defaults": True}
 
@@ -351,7 +372,11 @@ class Conversation(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    customer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, index=True
+    )
+    # A widget visitor who isn't signed in (the id from their guest session token).
+    guest_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     title: Mapped[str | None] = mapped_column(String(120), nullable=True)
     status: Mapped[str] = mapped_column(
         String(32),
@@ -412,6 +437,13 @@ class Message(Base):
         ),
         Index(
             "ix_messages_tenant_conversation_created", "tenant_id", "conversation_id", "created_at"
+        ),
+        # Questions per day on the admin dashboard.
+        Index(
+            "ix_messages_tenant_questions_created",
+            "tenant_id",
+            "created_at",
+            postgresql_where=text("sender = 'customer'"),
         ),
     )
     __mapper_args__ = {"eager_defaults": True}
@@ -730,6 +762,7 @@ class LlmUsage(Base):
             name="ck_llm_usage_status",
         ),
         CheckConstraint(f"kind IN ({_sql_values(LlmUsageKind)})", name="ck_llm_usage_kind"),
+        CheckConstraint("NOT guest OR kind = 'chat_reply'", name="ck_llm_usage_guest_chat_reply"),
         Index("ix_llm_usage_tenant_created", "tenant_id", "created_at"),
     )
 
@@ -758,6 +791,10 @@ class LlmUsage(Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     used_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
+    # A reply to a widget guest. Kept here so totals survive the conversation's deletion.
+    guest: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -772,6 +809,7 @@ class Feedback(Base):
         ),
         UniqueConstraint("tenant_id", "message_id", name="uq_feedback_tenant_message"),
         CheckConstraint("rating IN (-1, 1)", name="ck_feedback_rating"),
+        Index("ix_feedback_tenant_updated", "tenant_id", "updated_at"),
     )
     __mapper_args__ = {"eager_defaults": True}
 

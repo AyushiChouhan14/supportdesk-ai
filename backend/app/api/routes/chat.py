@@ -29,7 +29,7 @@ def _no_store(response: Response) -> None:
 
 router = APIRouter(tags=["chat"], dependencies=[Depends(_no_store)])
 
-_STREAM_RESPONSES = {
+STREAM_RESPONSES = {
     200: {
         "description": (
             "Server-sent events: `start` (the saved question), `sources` (before the first "
@@ -83,10 +83,10 @@ async def _stream(
         llm=llm,
         enqueue_suggestion=enqueue_suggestion,
     )
-    return EventStreamResponse(events, on_close=turn.lock.release)
+    return EventStreamResponse(events, on_close=turn.close)
 
 
-@router.post("/conversations/{conversation_id}/messages", responses=_STREAM_RESPONSES)
+@router.post("/conversations/{conversation_id}/messages", responses=STREAM_RESPONSES)
 async def send_message(
     conversation_id: uuid.UUID,
     body: SendMessageIn,
@@ -105,7 +105,7 @@ async def send_message(
     )  # fmt: skip
 
 
-@router.post("/conversations/{conversation_id}/retry", responses=_STREAM_RESPONSES)
+@router.post("/conversations/{conversation_id}/retry", responses=STREAM_RESPONSES)
 async def retry_reply(
     conversation_id: uuid.UUID,
     customer: CustomerUser,

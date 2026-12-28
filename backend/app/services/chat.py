@@ -29,6 +29,7 @@ from app.core.errors import (
     UnprocessableError,
 )
 from app.core.order_status import ORDER_NUMBER
+from app.core.security import GuestClaims
 from app.core.tickets import TicketReason
 from app.llm.client import CallStats, LlmClient
 from app.llm.embeddings import Embedder
@@ -60,6 +61,11 @@ from app.services.order_tools import (
 from app.services.rate_limit import check_chat_allowed
 from app.services.retrieval import Retrieval, RetrievedChunk
 from app.services.ticket_intake import SuggestionEnqueue, hand_to_worker, open_ticket
+from app.services.widget_limits import (
+    GuestBudget,
+    check_guest_message_allowed,
+    reserve_guest_budget,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +112,37 @@ WEAK_EVIDENCE_REPLY = {
     ),
 }
 
+# Widget guests: no order lookups and no tickets, so these point them to signing in.
+SIGN_IN_REPLY = {
+    Language.ENGLISH: (
+        "I can only look up orders for signed-in customers. Please sign in to ask about "
+        "your orders, returns or refunds."
+    ),
+    Language.HINGLISH: (
+        "Orders dekhne ke liye pehle sign in kijiye. Sign in ke baad main aapke order, "
+        "return ya refund ke baare mein bata sakta hoon."
+    ),
+    Language.HINDI: (
+        "ऑर्डर देखने के लिए कृपया साइन इन करें। "
+        "साइन इन के बाद मैं आपके ऑर्डर, रिटर्न या रिफ़ंड के बारे में बता सकता हूँ।"
+    ),
+}
+GUEST_WEAK_EVIDENCE_REPLY = {
+    Language.ENGLISH: (
+        "I couldn't find this in our help articles, so I'd rather not guess. "
+        "Sign in to ask about your orders or to talk to our support team."
+    ),
+    Language.HINGLISH: (
+        "Mujhe yeh hamare help articles mein nahi mila, isliye main guess nahi karna chahta. "
+        "Apne orders ke baare mein poochne ya support team se baat karne ke liye sign in "
+        "kijiye."
+    ),
+    Language.HINDI: (
+        "मुझे यह हमारे सहायता लेखों में नहीं मिला, इसलिए मैं अनुमान नहीं लगाना चाहता। "
+        "अपने ऑर्डर के बारे में पूछने या सपोर्ट टीम से बात करने के लिए साइन इन करें।"
+    ),
+}
+
 _RELEASE_LOCK = (
     "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) "
     "else return 0 end"
@@ -149,8 +186,11 @@ async def _acquire_lock(
 
 @dataclass
 class Turn:
+    """One question and its reply. Exactly one of ``customer_id`` (signed in) and
+    ``guest_id`` (a widget guest, who gets policy answers only) is set."""
+
     tenant_id: uuid.UUID
-    customer_id: uuid.UUID
+    customer_id: uuid.UUID | None
     conversation_id: uuid.UUID
     store_name: str
     question: str
@@ -158,11 +198,25 @@ class Turn:
     user_message: MessageOut
     history: list[HistoryTurn]
     lock: ReplyLock
+    guest_id: uuid.UUID | None = None
+    # Guests only: the tokens reserved for this reply from the store's daily guest budget.
+    budget: GuestBudget | None = None
+
+    @property
+    def guest(self) -> bool:
+        return self.guest_id is not None
 
     def customer_messages(self) -> list[str]:
         """The question and the customer's earlier messages, newest first (for triage)."""
         earlier = [t.content for t in reversed(self.history) if t.sender == Sender.CUSTOMER]
         return [self.question, *earlier]
+
+    async def close(self) -> None:
+        """Releases the reply lock. A guest reply that never saved (the client left before
+        the stream started) keeps its whole reservation counted."""
+        if self.budget is not None:
+            await self.budget.settle(self.budget.reserved)
+        await self.lock.release()
 
 
 def _title(content: str) -> str:
@@ -216,8 +270,47 @@ async def begin_turn(
         raise NotFoundError(CONVERSATION_NOT_FOUND)
     await check_chat_allowed(redis, settings, tenant_id=customer.tenant_id, user_id=customer.id)
     lock = await _acquire_lock(redis, customer.tenant_id, conversation.id)
+    return await _start(session, conversation, content, lock)
+
+
+async def begin_guest_turn(
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    guest: GuestClaims,
+    client_ip: str,
+    conversation_id: uuid.UUID,
+    content: str | None,
+) -> Turn:
+    """``begin_turn`` for a widget guest: per-IP and per-store limits, then a reservation
+    from the store's daily guest token budget. The caller must run ``run_turn`` and then
+    ``Turn.close``."""
+    conversation = await conversations.get_for_guest(
+        session, guest.tenant_id, guest.guest_id, conversation_id, for_update=True
+    )
+    if conversation is None:
+        raise NotFoundError(CONVERSATION_NOT_FOUND)
+    await check_guest_message_allowed(
+        redis, settings, tenant_id=guest.tenant_id, client_ip=client_ip
+    )
+    budget = await reserve_guest_budget(redis, settings, tenant_id=guest.tenant_id)
     try:
-        rows = await conversations.messages(session, customer.tenant_id, conversation.id)
+        lock = await _acquire_lock(redis, guest.tenant_id, conversation.id)
+        turn = await _start(session, conversation, content, lock)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await budget.settle(0)
+        raise
+    turn.budget = budget
+    return turn
+
+
+async def _start(
+    session: AsyncSession, conversation: Conversation, content: str | None, lock: ReplyLock
+) -> Turn:
+    tenant_id = conversation.tenant_id
+    try:
+        rows = await conversations.messages(session, tenant_id, conversation.id)
         if content is None:
             index = next(
                 (i for i in range(len(rows) - 1, -1, -1) if rows[i].sender == Sender.CUSTOMER),
@@ -230,12 +323,12 @@ async def begin_turn(
                 raise UnprocessableError(AGENT_REPLIED)
             question = rows[index]
             await conversations.delete_messages(
-                session, customer.tenant_id, [row.id for row in rows[index + 1 :]]
+                session, tenant_id, [row.id for row in rows[index + 1 :]]
             )
             earlier = rows[:index]
         else:
             question = Message(
-                tenant_id=customer.tenant_id,
+                tenant_id=tenant_id,
                 conversation_id=conversation.id,
                 sender=Sender.CUSTOMER.value,
                 content=content,
@@ -246,9 +339,7 @@ async def begin_turn(
             if conversation.title is None:
                 conversation.title = _title(content)
         conversation.updated_at = func.now()
-        store_name = await session.scalar(
-            select(Tenant.name).where(Tenant.id == customer.tenant_id)
-        )
+        store_name = await session.scalar(select(Tenant.name).where(Tenant.id == tenant_id))
         await session.flush()
         user_message = message_out(question)
         await session.commit()
@@ -257,8 +348,8 @@ async def begin_turn(
             await lock.release()
         raise
     return Turn(
-        tenant_id=customer.tenant_id,
-        customer_id=customer.id,
+        tenant_id=tenant_id,
+        customer_id=conversation.customer_id,
         conversation_id=conversation.id,
         store_name=store_name or "our store",
         question=question.content,
@@ -266,6 +357,7 @@ async def begin_turn(
         user_message=user_message,
         history=_history(earlier),
         lock=lock,
+        guest_id=conversation.guest_id,
     )
 
 
@@ -329,6 +421,8 @@ class _Reply:
         return [call["name"] for call in self.tool_calls if call.get("status") == "failed"]
 
     def _ticket_reason(self) -> TicketReason | None:
+        if self.turn.guest:
+            return None  # nobody could reply to a guest; they're asked to sign in instead
         if self._failed_tools():
             return TicketReason.TOOL_FAILURE
         return self.escalation
@@ -374,6 +468,7 @@ class _Reply:
                         attempts=self.stats.attempts,
                         used_fallback=self.stats.used_fallback,
                         status=_USAGE_STATUS[status],
+                        guest=turn.guest,
                     )
                 )
             await session.execute(
@@ -403,6 +498,9 @@ class _Reply:
                     session, self.enqueue_suggestion, turn.tenant_id, opened.ticket_id
                 )
         self.saved = True
+        if turn.budget is not None:
+            used = self.stats.total_tokens if self.stats and self.stats.attempts else 0
+            await turn.budget.settle(used)
         self._log(saved, status)
         return saved
 
@@ -441,7 +539,7 @@ class _Reply:
         self.text = replies[self.turn.language]
         self.evidence = evidence
         self.provided = []
-        if evidence is Evidence.WEAK:
+        if evidence is Evidence.WEAK and not self.turn.guest:
             self.escalation = TicketReason.WEAK_EVIDENCE
         yield ChatEvent("token", {"text": self.text})
         message = await self.save(MessageStatus.COMPLETE)
@@ -531,6 +629,8 @@ async def _answer_with_tools(
     MAX_TOOL_CALLS_PER_MESSAGE calls per message. Leaves ``reply.evidence`` unset if the
     model said the message isn't about the customer's orders (NO_ANSWER)."""
     turn = reply.turn
+    if turn.customer_id is None:
+        return  # guests never get order tools; run_turn doesn't route them here either
     context = ToolContext(
         tenant_id=turn.tenant_id,
         customer_id=turn.customer_id,
@@ -646,9 +746,15 @@ async def run_turn(
                 yield event
             return
 
-        after_order_reply = _previous_reply_used_tools(turn.history)
-        tools_first = is_order_question(turn.question) or (
-            after_order_reply and is_follow_up(turn.question)
+        if turn.guest and is_order_question(turn.question):
+            # Order data needs a signed-in customer. No model call, nothing looked up.
+            async for event in reply.fixed(SIGN_IN_REPLY, Evidence.SIGN_IN):
+                yield event
+            return
+
+        after_order_reply = not turn.guest and _previous_reply_used_tools(turn.history)
+        tools_first = not turn.guest and (
+            is_order_question(turn.question) or (after_order_reply and is_follow_up(turn.question))
         )
         if tools_first:
             async with _closing(_answer_with_tools(reply, llm, session_factory)) as events:
@@ -674,7 +780,8 @@ async def run_turn(
 
         if reply.evidence is None:
             # Weak evidence, or the model found no answer in what it was given.
-            async for event in reply.fixed(WEAK_EVIDENCE_REPLY, Evidence.WEAK):
+            weak = GUEST_WEAK_EVIDENCE_REPLY if turn.guest else WEAK_EVIDENCE_REPLY
+            async for event in reply.fixed(weak, Evidence.WEAK):
                 yield event
             return
         message = await reply.save(MessageStatus.COMPLETE)
@@ -708,4 +815,4 @@ async def run_turn(
         raise
     finally:
         with anyio.CancelScope(shield=True):
-            await turn.lock.release()
+            await turn.close()

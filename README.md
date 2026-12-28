@@ -51,6 +51,8 @@ These are built and tested today.
 | Returns and exchanges | The assistant offers a return or size exchange; nothing is sent until the customer presses Confirm. Agents approve or reject from a queue. Approval rechecks eligibility under row locks (the window judged by when the customer asked), never oversells an exchange size, and writes an audit log. Idempotency keys make double clicks safe, and the database allows one open request per item. Refunds are simulated. [Details](docs/actions.md) |
 | Streaming chat | Replies stream word by word over server-sent events, with Stop, Retry, thumbs up or down, and "Talk to a person". |
 | Tickets and agent inbox | Tickets open automatically on a handoff request, a weak answer or a failed lookup, at most one open per conversation. Agents filter, assign, edit an AI-drafted reply and send it; version checks stop two agents overwriting each other. [Details](docs/tickets.md) |
+| Admin dashboard | Questions, escalation rate, p50 and p95 reply time, tokens, estimated cost, feedback and request outcomes for the admin's own store, counted from stored data, with charts and a date range in India time. [Details](docs/metrics.md) |
+| Embeddable chat widget | One script tag puts the assistant on a store's own site. Guests get policy answers only and sign in inside the widget for order questions. Only the store's allowed sites can frame it (CSP `frame-ancestors`), and guest traffic has per-IP and per-store limits and a daily token budget that concurrent requests can't overshoot. [Details](docs/widget.md) |
 | Knowledge base admin | Admins upload PDF, Markdown or text files. Duplicates are detected by content hash, and a Celery worker chunks and embeds them in the background, with retries. [Details](docs/store-and-documents.md#documents) |
 | Store and orders | Product catalogue with sizes and stock, and order pages with a status timeline. Money is stored as integer paise. [Details](docs/store-and-documents.md#store) |
 | Multi-tenant by design | The store and user always come from the verified token. Composite `(tenant_id, …)` foreign keys stop rows pointing into another store, and customers see only their own orders, chats and replies. |
@@ -63,6 +65,7 @@ These are built and tested today.
 ```mermaid
 flowchart TB
     browser["Browser<br/>customer, agent, admin"] --> web["Next.js app"]
+    store["Store's own site<br/>widget.js"] -. "iframe, allowed sites only" .-> web
     web -- "/api/* rewrite" --> api["FastAPI"]
     api -- "rate limits, chat locks,<br/>task queue" --> redis[("Redis")]
     redis --> worker["Celery worker<br/>document ingestion,<br/>reply drafts for agents"]
@@ -74,7 +77,7 @@ flowchart TB
     worker -. "embed documents" .-> emb
 ```
 
-The browser only talks to Next.js, which forwards `/api/*` to FastAPI. Routes stay thin, business rules live in services, and every database query goes through repositories that filter by store.
+The browser only talks to Next.js, which forwards `/api/*` to FastAPI. The chat widget is a page of the same app, framed by a store's site. Routes stay thin, business rules live in services, and every database query goes through repositories that filter by store.
 
 ## Tech stack
 
@@ -102,6 +105,8 @@ make dev       # API, worker and web app
 
 Open http://localhost:3000/login and sign in to store `drapeo` as `customer@drapeo.demo`, `agent@drapeo.demo` or `admin@drapeo.demo`. The password is the `SEED_DEMO_PASSWORD` value that `make env` wrote to your `.env`. No API key is needed: the mock LLM is the default.
 
+To try the chat widget on a stand-in store site, run `make widget-demo` and open `http://localhost:8080/?key=<widget key>`, with the key from Admin → Widget ([details](docs/widget.md#local-demo)).
+
 The first chat question and the first document are slower because the embedding model (about 0.5 GB) downloads once. See the [development guide](docs/development.md) for every command, the demo data, tests and checks.
 
 ## Documentation
@@ -115,6 +120,8 @@ The first chat question and the first document are slower because the embedding 
 | [Order questions](docs/order-tools.md) | Routing, the order tools and their limits, how return eligibility is decided |
 | [Tickets and agent inbox](docs/tickets.md) | Ticket triggers, triage, suggested replies, version conflicts, inbox |
 | [Returns and exchanges](docs/actions.md) | Proposals, Confirm and idempotency keys, approval locks and rechecks, stock, audit log, endpoints |
+| [Admin dashboard](docs/metrics.md) | How each number is counted, date ranges in India time, cost estimates, the metrics API |
+| [Chat widget](docs/widget.md) | Embedding, guest sessions, allowed sites and CSP, sign-in inside the widget, abuse limits and the daily budget, the local demo |
 | [Before deployment](docs/deployment.md) | What to change before running it anywhere shared |
 | [Specification](docs/SPEC.md) and [agent rules](AGENTS.md) | The product spec and the project's non-negotiable rules |
 
@@ -122,5 +129,4 @@ The first chat question and the first document are slower because the embedding 
 
 From the [specification](docs/SPEC.md), not built yet:
 
-- **Admin metrics.** A dashboard of LLM cost, response speed and escalations (`GET /admin/metrics`). Per-reply usage is already recorded in `llm_usage`.
 - **Production hardening.** The changes listed in [Before deployment](docs/deployment.md).

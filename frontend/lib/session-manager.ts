@@ -9,10 +9,13 @@ import {
 } from "@/lib/auth-api"
 import type {
   LoginFormValues,
+  Role,
   SignupFormValues,
   TokenResponse,
   User,
 } from "@/lib/schemas/auth"
+
+export const ROLE_REFUSED = "This account can't sign in here."
 
 export type AuthState =
   | { status: "loading" }
@@ -79,8 +82,16 @@ export class SessionManager {
     }
   }
 
-  signIn = async (values: LoginFormValues): Promise<User> => {
+  /**
+   * `roles` limits who may sign in here (the widget takes customers only). Anyone else
+   * is signed out again on the server, without touching this tab's session state.
+   */
+  signIn = async (values: LoginFormValues, roles?: Role[]): Promise<User> => {
     const session = await requestLogin(values)
+    if (roles && !roles.includes(session.user.role)) {
+      await requestLogout().catch(() => {})
+      throw new ApiError(ROLE_REFUSED, 403)
+    }
     this.apply(session)
     this.broadcast({ type: "signed-in" })
     return session.user

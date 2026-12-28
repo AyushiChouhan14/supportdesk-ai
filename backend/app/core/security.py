@@ -9,6 +9,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
 from app.core.config import get_settings
+from app.core.widget import GUEST_TOKEN_TYPE
 
 JWT_ALGORITHM = "HS256"
 JWT_ISSUER = "supportdesk"
@@ -93,6 +94,56 @@ def decode_access_token(token: str) -> AccessTokenClaims:
             tenant_id=uuid.UUID(payload["tid"]),
             role=str(payload["role"]),
         )
+    except (ValueError, TypeError) as exc:
+        raise InvalidTokenError("invalid") from exc
+
+
+@dataclass(frozen=True)
+class GuestClaims:
+    """A widget visitor who isn't signed in. The store comes from the widget key the
+    session was issued for; the guest id is random and owns the guest's conversations."""
+
+    guest_id: uuid.UUID
+    tenant_id: uuid.UUID
+
+
+def create_guest_token(
+    *, guest_id: uuid.UUID, tenant_id: uuid.UUID, now: datetime | None = None
+) -> str:
+    settings = get_settings()
+    issued_at = now or datetime.now(UTC)
+    payload = {
+        "sub": str(guest_id),
+        "tid": str(tenant_id),
+        "typ": GUEST_TOKEN_TYPE,
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
+        "iat": issued_at,
+        "exp": issued_at + timedelta(seconds=settings.widget_session_ttl_seconds),
+    }
+    return jwt.encode(payload, settings.secret_key.get_secret_value(), algorithm=JWT_ALGORITHM)
+
+
+def decode_guest_token(token: str) -> GuestClaims:
+    """Only guest tokens: an access token (or anything else) is refused, and the access
+    token decoder refuses guest tokens in turn."""
+    try:
+        payload = jwt.decode(
+            token,
+            get_settings().secret_key.get_secret_value(),
+            algorithms=[JWT_ALGORITHM],
+            audience=JWT_AUDIENCE,
+            issuer=JWT_ISSUER,
+            options={"require": ["exp", "iat", "sub", "tid", "typ"]},
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise InvalidTokenError("expired") from exc
+    except jwt.PyJWTError as exc:
+        raise InvalidTokenError("invalid") from exc
+    if payload.get("typ") != GUEST_TOKEN_TYPE or "role" in payload:
+        raise InvalidTokenError("invalid")
+    try:
+        return GuestClaims(guest_id=uuid.UUID(payload["sub"]), tenant_id=uuid.UUID(payload["tid"]))
     except (ValueError, TypeError) as exc:
         raise InvalidTokenError("invalid") from exc
 

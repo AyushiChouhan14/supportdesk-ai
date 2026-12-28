@@ -221,6 +221,8 @@ test.describe("role layouts", () => {
     ["customer", "/agent/requests"],
     ["agent", "/admin"],
     ["agent", "/admin/agents"],
+    ["customer", "/admin/widget"],
+    ["agent", "/admin/widget"],
     ["admin", "/account"],
   ] as const) {
     test(`${role} is refused on ${path}`, async ({ page }) => {

@@ -1,11 +1,20 @@
-from fastapi import APIRouter, status
+from datetime import date
 
-from app.api.deps import AdminUser, DbSession
+from fastapi import APIRouter, Depends, Response, status
+
+from app.api.deps import AdminUser, AppSettings, DbSession
 from app.core.roles import Role
 from app.schemas.auth import AgentOut, CreateAgentRequest
-from app.services import auth
+from app.schemas.metrics import MetricsOut
+from app.schemas.widget import WidgetSettingsIn, WidgetSettingsOut
+from app.services import auth, metrics, widget
 
-router = APIRouter(prefix="/admin", tags=["admin"])
+
+def _no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(_no_store)])
 
 
 @router.get("/agents", response_model=list[AgentOut])
@@ -18,3 +27,27 @@ async def list_agents(admin: AdminUser, session: DbSession) -> list[AgentOut]:
 async def create_agent(body: CreateAgentRequest, admin: AdminUser, session: DbSession) -> AgentOut:
     agent = await auth.create_agent(session, admin, body)
     return AgentOut(id=agent.id, email=agent.email, role=Role(agent.role))
+
+
+@router.get("/metrics", response_model=MetricsOut)
+async def get_metrics(
+    admin: AdminUser,
+    session: DbSession,
+    settings: AppSettings,
+    start: date | None = None,
+    end: date | None = None,
+) -> MetricsOut:
+    """Store days in India time, both ends included. Defaults to the last 30 days."""
+    return await metrics.get_metrics(session, settings, admin, start, end)
+
+
+@router.get("/widget", response_model=WidgetSettingsOut)
+async def get_widget(admin: AdminUser, session: DbSession) -> WidgetSettingsOut:
+    return await widget.get_settings(session, admin)
+
+
+@router.put("/widget", response_model=WidgetSettingsOut)
+async def update_widget(
+    body: WidgetSettingsIn, admin: AdminUser, session: DbSession
+) -> WidgetSettingsOut:
+    return await widget.update_origins(session, admin, body.allowed_origins)

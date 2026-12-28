@@ -1,8 +1,9 @@
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -66,6 +67,24 @@ class Settings(BaseSettings):
     chat_max_messages_per_window: int = 20
     chat_window_seconds: int = 5 * 60
 
+    # Estimated cost on the admin dashboard, in paise per million tokens. Unset: no estimate.
+    llm_input_price_paise_per_million: int | None = Field(None, ge=0)
+    llm_output_price_paise_per_million: int | None = Field(None, ge=0)
+
+    # Peers whose X-Forwarded-For is believed (comma-separated IPs or CIDRs). Empty: the
+    # connecting address is the client, whatever the header says.
+    trusted_proxy_ips: str = ""
+
+    # Embeddable widget. Guests (not signed in) get policy answers only.
+    widget_session_ttl_seconds: int = Field(2 * 60 * 60, gt=0)
+    widget_sessions_per_ip: int = Field(20, gt=0)
+    widget_session_window_seconds: int = Field(60 * 60, gt=0)
+    widget_guest_messages_per_ip: int = Field(10, gt=0)
+    widget_guest_messages_per_tenant: int = Field(200, gt=0)
+    widget_guest_window_seconds: int = Field(5 * 60, gt=0)
+    # Tokens all guests of one store may use per day (India time); 0 turns guest chat off.
+    widget_guest_daily_token_budget: int = Field(200_000, ge=0)
+
     seed_demo_password: SecretStr | None = None
 
     @field_validator("secret_key")
@@ -89,6 +108,8 @@ class Settings(BaseSettings):
         "llm_fallback_model",
         "llm_fallback_base_url",
         "llm_fallback_api_key",
+        "llm_input_price_paise_per_million",
+        "llm_output_price_paise_per_million",
         mode="before",
     )
     @classmethod
@@ -110,9 +131,25 @@ class Settings(BaseSettings):
             raise ValueError("LLM_PROVIDER=openai needs LLM_BASE_URL and LLM_MODEL")
         return self
 
+    @field_validator("trusted_proxy_ips")
+    @classmethod
+    def trusted_proxies_parse(cls, value: str) -> str:
+        for part in value.split(","):
+            if part.strip():
+                ip_network(part.strip(), strict=False)
+        return value
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def trusted_proxy_networks(self) -> list[IPv4Network | IPv6Network]:
+        return [
+            ip_network(part.strip(), strict=False)
+            for part in self.trusted_proxy_ips.split(",")
+            if part.strip()
+        ]
 
 
 @lru_cache

@@ -21,7 +21,10 @@ backend/
   alembic/          migrations
   tests/
 frontend/           Next.js App Router, Tailwind, shadcn/ui, TanStack Query, Zod
-  e2e/              Playwright tests
+  e2e/              Playwright tests and a mock backend for proxy.ts
+  proxy.ts          frame-ancestors headers (the widget's allowed sites)
+  public/widget.js  the embed script
+demo/widget/        a stand-in store page that embeds the widget (make widget-demo)
 docker-compose.yml  pgvector/pgvector:pg16 + Redis
 ```
 
@@ -56,7 +59,7 @@ make seed                                  # two demo tenants: catalog, orders, 
 
 ### Demo data
 
-Each store gets 30 products with size and colour variants (some sold out) and 20 orders spread over its three customers. The orders cover every status, and each customer has orders delivered 5 and 30 days ago. Each store also gets four policy documents from `backend/app/db/policies/` (return and exchange, refund, shipping, size guide), which are queued for the worker to process. The seed matches rows by store ID, email, SKU, order number and document title, so running it again only adds what is missing. The one thing it changes is a policy whose file in `backend/app/db/policies/` was edited: the store's document with that title (the oldest, if there are several) gets the new text in place, keeping its ID, and is queued for processing again. Its old chunks keep answering until the worker swaps in the new ones. If the new text is already stored under another title, the seed stops with an error rather than create a duplicate.
+Each store gets a public widget key; Drapeo's widget allows the local demo page (`http://localhost:8080` and `http://127.0.0.1:8080`) and Saanjh's allows no sites. Each store gets 30 products with size and colour variants (some sold out) and 20 orders spread over its three customers. The orders cover every status, and each customer has orders delivered 5 and 30 days ago. Each store also gets four policy documents from `backend/app/db/policies/` (return and exchange, refund, shipping, size guide), which are queued for the worker to process. The seed matches rows by store ID, email, SKU, order number and document title, so running it again only adds what is missing. The one thing it changes is a policy whose file in `backend/app/db/policies/` was edited: the store's document with that title (the oldest, if there are several) gets the new text in place, keeping its ID, and is queued for processing again. Its old chunks keep answering until the worker swaps in the new ones. If the new text is already stored under another title, the seed stops with an error rather than create a duplicate.
 
 ## Run
 
@@ -70,7 +73,15 @@ This starts Postgres and Redis, applies migrations, then runs the API (`127.0.0.
 - Health via the frontend proxy: http://localhost:3000/api/health and http://localhost:3000/api/ready
 - Health direct: http://localhost:8000/health and http://localhost:8000/ready
 
-The browser only calls `/api/*`; Next.js rewrites it to `BACKEND_URL` (default `http://localhost:8000`). `BACKEND_URL` is read at `next dev` start and at `next build`.
+The browser only calls `/api/*`; Next.js rewrites it to `BACKEND_URL` (default `http://localhost:8000`). `BACKEND_URL` is read at `next dev` start and at `next build`. `proxy.ts` also calls it directly, on each widget page load, for the widget's allowed sites.
+
+### Widget demo
+
+```bash
+make widget-demo   # demo/widget/ on http://localhost:8080, alongside make dev
+```
+
+Open `http://localhost:8080/?key=<Drapeo's widget key>` (Admin → Widget). See [Chat widget](widget.md#local-demo).
 
 Stop the containers with `make down`.
 
@@ -109,7 +120,9 @@ Ticket tests cover each trigger, the broker and the LLM failing, the one-open-ti
 
 Return and exchange tests are described in [Returns and exchanges](actions.md#tests). The concurrency tests in `tests/test_action_concurrency.py` commit their data and send overlapping HTTP requests through the real session dependency, holding a row lock from another connection until every request is waiting on it, and delete what they created afterwards.
 
-Playwright mocks the API, including the event stream; one test replaces `fetch` with a stream that stays open so Stop can be tested mid-reply. Polling tests use Playwright's fake clock.
+Playwright mocks the API, including the event stream; one test replaces `fetch` with a stream that stays open so Stop can be tested mid-reply. Polling tests use Playwright's fake clock. Browser routes can't reach `proxy.ts`, which calls the backend from the Next.js server, so Playwright also starts `e2e/mock-backend.mjs` on port 3101 (two widget keys) and runs its own `next dev` on port 3100 with `NEXT_DIST_DIR=.next-e2e`, so it doesn't collide with a `make dev` server on 3000. The embed tests load fake store sites (`shop.example`, `evil.example`) that fetch from localhost, so they turn off Chrome's private network checks for that file only.
+
+Widget, metrics and client-IP tests are described in [Chat widget](widget.md#tests) and [Admin dashboard](metrics.md#tests).
 
 ## New migration
 

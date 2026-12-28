@@ -23,6 +23,8 @@ class Evidence(StrEnum):
     NONE = "none"
     # Answered from the customer's order data through tools, not from documents.
     TOOLS = "tools"
+    # A widget guest asked about orders: they're asked to sign in, nothing is looked up.
+    SIGN_IN = "sign_in"
 
 
 class ConversationStatus(StrEnum):

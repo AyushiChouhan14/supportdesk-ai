@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Drapeo · demo store page with the support widget</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --plum: #6b2560;
+        --text: #1f1f1f;
+        --muted: #6b6b6b;
+        --line: #e5e5e5;
+        --bg: #fafafa;
+        --card: #fff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --text: #f2f2f2;
+          --muted: #a3a3a3;
+          --line: #2e2e2e;
+          --bg: #141414;
+          --card: #1d1d1d;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family:
+          Inter,
+          system-ui,
+          -apple-system,
+          sans-serif;
+        color: var(--text);
+        background: var(--bg);
+      }
+      header,
+      main,
+      footer {
+        max-width: 64rem;
+        margin: 0 auto;
+        padding: 16px;
+      }
+      header {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        border-bottom: 1px solid var(--line);
+      }
+      .brand {
+        font-weight: 600;
+        font-size: 1.25rem;
+        color: var(--plum);
+      }
+      .note {
+        margin: 16px 0;
+        padding: 16px;
+        border-radius: 12px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        line-height: 1.5;
+      }
+      .note code {
+        font-size: 0.875em;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+        gap: 16px;
+        padding: 0;
+        list-style: none;
+      }
+      .card {
+        padding: 16px;
+        border-radius: 12px;
+        background: var(--card);
+        border: 1px solid var(--line);
+      }
+      .swatch {
+        height: 8rem;
+        border-radius: 8px;
+        margin-bottom: 8px;
+        background: linear-gradient(135deg, var(--plum), #c58bb9);
+        opacity: 0.85;
+      }
+      .price {
+        color: var(--muted);
+      }
+      .warning {
+        border-color: #d97706;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="brand">Drapeo</span>
+      <span class="price">Demo store page</span>
+    </header>
+    <main>
+      <div class="note" id="note">
+        This page stands in for a store's own website. It loads the SupportDesk
+        chat widget with one script tag; use the chat button in the corner.
+        Guests get policy answers; order questions need a sign-in.
+      </div>
+      <h1>New arrivals</h1>
+      <ul class="grid" aria-label="Products">
+        <li class="card">
+          <div class="swatch" aria-hidden="true"></div>
+          <strong>Cotton Straight Kurta</strong>
+          <div class="price">₹1,499</div>
+        </li>
+        <li class="card">
+          <div class="swatch" aria-hidden="true"></div>
+          <strong>Linen Resort Shirt</strong>
+          <div class="price">₹1,899</div>
+        </li>
+        <li class="card">
+          <div class="swatch" aria-hidden="true"></div>
+          <strong>Tiered Midi Dress</strong>
+          <div class="price">₹2,499</div>
+        </li>
+        <li class="card">
+          <div class="swatch" aria-hidden="true"></div>
+          <strong>Handloom Cotton Saree</strong>
+          <div class="price">₹3,499</div>
+        </li>
+      </ul>
+    </main>
+    <footer class="price">
+      Demo only. Run with <code>make widget-demo</code>; see docs/widget.md.
+    </footer>
+
+    <script>
+      // ?key=<public widget key> (Admin → Widget). ?host= points at the SupportDesk app.
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var key = params.get("key") || "";
+        var host = params.get("host") || "http://localhost:3000";
+        var note = document.getElementById("note");
+        if (
+          !/^[A-Za-z0-9_-]{16,64}$/.test(key) ||
+          !/^https?:\/\/[^/]+$/.test(host)
+        ) {
+          note.classList.add("warning");
+          note.textContent =
+            "Add your store's public widget key to the address: ?key=YOUR_WIDGET_KEY. " +
+            "Admins find it under Admin → Widget.";
+          return;
+        }
+        var script = document.createElement("script");
+        script.src = host + "/widget.js";
+        script.async = true;
+        script.setAttribute("data-widget-key", key);
+        document.body.appendChild(script);
+      })();
+    </script>
+  </body>
+</html>

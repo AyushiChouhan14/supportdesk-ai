@@ -2,22 +2,28 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.client_ip import resolve_client_ip
 from app.core.config import Settings, get_settings
 from app.core.errors import AuthenticationError, PermissionDeniedError
 from app.core.redis import get_redis
 from app.core.roles import Role
-from app.core.security import InvalidTokenError, decode_access_token
+from app.core.security import (
+    GuestClaims,
+    InvalidTokenError,
+    decode_access_token,
+    decode_guest_token,
+)
 from app.core.storage import LocalFileStorage, get_storage
 from app.db.session import SessionLocal, get_db
 from app.llm.client import LlmClient, get_llm_client
 from app.llm.embeddings import get_embedder
 from app.models import User
-from app.repositories import users
+from app.repositories import tenants, users
 from app.services.chat import EmbedderFactory
 from app.services.documents import Enqueue
 from app.services.ingestion import SessionFactory
@@ -52,6 +58,27 @@ async def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+async def get_current_guest(
+    session: DbSession,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> GuestClaims:
+    """A widget guest. Access tokens are refused here, and guest tokens everywhere else."""
+    if credentials is None:
+        raise AuthenticationError()
+    try:
+        claims = decode_guest_token(credentials.credentials)
+    except InvalidTokenError as exc:
+        raise AuthenticationError(
+            "Guest session expired" if exc.reason == "expired" else "Invalid guest session"
+        ) from exc
+    if await tenants.get_by_id(session, claims.tenant_id) is None:
+        raise AuthenticationError("Invalid guest session")
+    return claims
+
+
+CurrentGuest = Annotated[GuestClaims, Depends(get_current_guest)]
+
+
 def require_roles(*roles: Role) -> Callable[[User], Awaitable[User]]:
     allowed = {role.value for role in roles}
 
@@ -61,6 +88,17 @@ def require_roles(*roles: Role) -> Callable[[User], Awaitable[User]]:
         return user
 
     return dependency
+
+
+def get_client_ip(request: Request, settings: AppSettings) -> str:
+    return resolve_client_ip(
+        request.client.host if request.client else None,
+        request.headers.getlist("x-forwarded-for"),
+        settings.trusted_proxy_networks,
+    )
+
+
+ClientIp = Annotated[str, Depends(get_client_ip)]
 
 
 def get_document_storage(settings: AppSettings) -> LocalFileStorage:

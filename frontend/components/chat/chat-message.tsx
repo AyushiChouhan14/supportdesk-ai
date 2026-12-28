@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ChevronDown,
   FileText,
+  LogIn,
   RotateCcw,
   ThumbsDown,
   ThumbsUp,
@@ -78,6 +79,8 @@ type ReplyActions = {
   onRate?: (rating: Rating | null) => Promise<void>
   /** Sends the return or exchange proposed on this reply. */
   onConfirm?: () => Promise<void>
+  /** Widget guests: opens sign-in after an order question. */
+  onSignIn?: () => void
 }
 
 export function AssistantMessage({
@@ -183,6 +186,12 @@ export function AssistantMessage({
         ) : null}
         {!streaming && actions.onRequestPerson ? (
           <RequestPerson onRequest={actions.onRequestPerson} />
+        ) : null}
+        {!streaming && actions.onSignIn ? (
+          <Button size="sm" onClick={actions.onSignIn}>
+            <LogIn aria-hidden />
+            Sign in
+          </Button>
         ) : null}
       </div>
 

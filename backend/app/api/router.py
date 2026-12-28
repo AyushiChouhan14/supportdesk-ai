@@ -8,6 +8,7 @@ from app.api.routes.documents import router as documents_router
 from app.api.routes.health import router as health_router
 from app.api.routes.store import router as store_router
 from app.api.routes.tickets import router as tickets_router
+from app.api.routes.widget import router as widget_router
 
 api_router = APIRouter()
 api_router.include_router(health_router)
@@ -18,3 +19,4 @@ api_router.include_router(store_router)
 api_router.include_router(chat_router)
 api_router.include_router(tickets_router)
 api_router.include_router(actions_router)
+api_router.include_router(widget_router)

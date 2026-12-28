@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.actions import ActionStatus, ActionType
 from app.core.chat import RATING_VALUES, ConversationStatus, Rating, Sender
 from app.core.errors import NotFoundError, UnprocessableError
+from app.core.security import GuestClaims
 from app.core.tickets import TicketReason
 from app.models import ActionRequest, Conversation, Feedback, Message, User
 from app.repositories import actions as actions_repo
@@ -127,6 +128,35 @@ async def start_conversation(session: AsyncSession, customer: User) -> tuple[Con
     session.add(conversation)
     await session.commit()
     return conversation_out(conversation), True
+
+
+async def start_guest_conversation(
+    session: AsyncSession, guest: GuestClaims
+) -> tuple[ConversationOut, bool]:
+    """Like ``start_conversation``, for a widget guest."""
+    existing = await conversations.latest_empty_for_guest(session, guest.tenant_id, guest.guest_id)
+    if existing is not None:
+        return conversation_out(existing), False
+    conversation = Conversation(tenant_id=guest.tenant_id, guest_id=guest.guest_id)
+    session.add(conversation)
+    await session.commit()
+    return conversation_out(conversation), True
+
+
+async def get_guest_conversation(
+    session: AsyncSession, guest: GuestClaims, conversation_id: uuid.UUID
+) -> ConversationDetail:
+    """A guest's own conversation. Guests get no tickets, requests or ratings."""
+    conversation = await conversations.get_for_guest(
+        session, guest.tenant_id, guest.guest_id, conversation_id
+    )
+    if conversation is None:
+        raise NotFoundError(CONVERSATION_NOT_FOUND)
+    rows = await conversations.messages(session, guest.tenant_id, conversation.id)
+    return ConversationDetail(
+        **conversation_out(conversation).model_dump(),
+        messages=[message_out(row) for row in rows],
+    )
 
 
 async def list_conversations(session: AsyncSession, customer: User) -> list[ConversationOut]:

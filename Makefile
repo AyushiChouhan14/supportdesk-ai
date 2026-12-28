@@ -5,7 +5,7 @@ COMPOSE := docker compose
 # Each worker process loads its own copy of the embedding model (about 0.5 GB).
 WORKER := $(BIN)/celery -A app.workers.celery_app worker --loglevel=INFO -Q celery,documents --concurrency 2
 
-.PHONY: env install up down wait-db dev worker test test-backend test-frontend lint build migrate seed
+.PHONY: env install up down wait-db dev worker test test-backend test-frontend lint build migrate seed widget-demo
 
 env:
 	$(PYTHON) scripts/bootstrap_env.py
@@ -58,3 +58,8 @@ migrate: wait-db
 
 seed: migrate
 	cd backend && $(BIN)/python -m app.db.seed
+
+# A stand-in store site on :8080 that embeds the chat widget. Needs `make dev` running.
+# Open http://localhost:8080/?key=<widget key from Admin → Widget>
+widget-demo:
+	$(PYTHON) -m http.server 8080 --bind 127.0.0.1 --directory demo/widget

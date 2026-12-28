@@ -13,7 +13,11 @@ import {
 } from "@/components/chat/chat-message"
 import { Composer, type ComposerHandle } from "@/components/chat/composer"
 import { useStartConversation } from "@/components/chat/conversation-list"
-import { useChatThread } from "@/components/chat/use-chat-thread"
+import {
+  useChatThread,
+  useCustomerChatClient,
+  type ChatClient,
+} from "@/components/chat/use-chat-thread"
 import { EmptyState, ErrorState, LoadingState } from "@/components/state-views"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -28,7 +32,29 @@ const STARTERS = [
 ]
 
 export function ChatThread({ conversationId }: { conversationId: string }) {
-  const chat = useChatThread(conversationId)
+  const client = useCustomerChatClient()
+  return <ChatView conversationId={conversationId} client={client} />
+}
+
+type ChatViewProps = {
+  conversationId: string
+  client: ChatClient
+  /** "widget": inside the embedded widget, which has its own header and no app links. */
+  variant?: "page" | "widget"
+  /** Widget only: a fresh conversation, offered when this one can't be opened. */
+  onNewChat?: () => void
+  /** Widget guests only: opens sign-in after an order question. */
+  onSignIn?: () => void
+}
+
+export function ChatView({
+  conversationId,
+  client,
+  variant = "page",
+  onNewChat,
+  onSignIn,
+}: ChatViewProps) {
+  const chat = useChatThread(conversationId, client)
   const { thread, live, busy } = chat
   const composer = useRef<ComposerHandle>(null)
   const [announcement, setAnnouncement] = useState("")
@@ -70,7 +96,22 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
 
   if (thread.isPending) return <LoadingState label="Loading conversation…" />
   if (thread.isError) {
-    if (isApiError(thread.error, 404) || isApiError(thread.error, 422)) {
+    const missing =
+      isApiError(thread.error, 404) || isApiError(thread.error, 422)
+    if (variant === "widget") {
+      return (
+        <ErrorState
+          title={
+            missing
+              ? "We couldn't find this chat"
+              : "Couldn't load this conversation"
+          }
+          message={missing ? undefined : thread.error.message}
+          onRetry={missing ? onNewChat : () => void thread.refetch()}
+        />
+      )
+    }
+    if (missing) {
       return (
         <>
           <h1 className="font-heading text-2xl font-medium tracking-tight">
@@ -110,28 +151,38 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
   function actionsFor(message: ChatMessage) {
     const isLast = message.id === last?.id
     const saved = !message.id.startsWith("local-")
+    const customer = !client.guest
     return {
       onRetry: isLast && canRetry ? () => void chat.retry() : undefined,
       onRate:
-        saved && message.status === "complete" && message.content
+        customer && saved && message.status === "complete" && message.content
           ? (rating: Parameters<typeof chat.rate>[1]) =>
               chat.rate(message, rating)
           : undefined,
       // Still offered when the team was told automatically: asking raises the priority.
       onRequestPerson:
-        !handoff && (message.evidence === "weak" || message.status === "failed")
+        customer &&
+        !handoff &&
+        (message.evidence === "weak" || message.status === "failed")
           ? chat.requestPerson
           : undefined,
       onConfirm:
-        saved && message.proposal && !message.action
+        customer && saved && message.proposal && !message.action
           ? () => chat.confirmRequest(message)
+          : undefined,
+      onSignIn:
+        client.guest &&
+        (message.evidence === "sign_in" || message.evidence === "weak")
+          ? onSignIn
           : undefined,
     }
   }
 
   return (
     <div className="flex flex-1 flex-col gap-4">
-      <ThreadHeader title={conversation.title} handoff={handoff} />
+      {variant === "page" ? (
+        <ThreadHeader title={conversation.title} handoff={handoff} />
+      ) : null}
 
       {withTeam ? (
         <p
@@ -160,6 +211,7 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
             <p className="text-sm text-muted-foreground">
               Ask in English, Hindi or Hinglish. Answers come from our store
               policies.
+              {client.guest ? " Sign in to ask about your orders." : null}
             </p>
           </div>
           <ul
