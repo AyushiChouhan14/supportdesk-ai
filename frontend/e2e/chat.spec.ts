@@ -17,6 +17,7 @@ function conversation(overrides: Record<string, unknown> = {}) {
     title: null,
     status: "open",
     handoff_requested_at: null,
+    ticket_open: false,
     created_at: NOW,
     updated_at: NOW,
     ...overrides,
@@ -625,3 +626,124 @@ for (const path of ["/support", "/support/c-1"]) {
     expect(overflow).toBeLessThanOrEqual(0)
   })
 }
+
+test.describe("replies from the support team", () => {
+  const AGENT_REPLY = message({
+    id: "ag-1",
+    sender: "agent",
+    content: "Hi, I've checked with the warehouse. Your refund was sent today.",
+    language: "en",
+  })
+
+  test("an agent's reply appears by polling and is announced", async ({
+    page,
+  }) => {
+    await page.clock.install({ time: new Date(NOW) })
+    const state = await mockThread(page, {
+      ...conversation({
+        title: "Do you sell laptops?",
+        status: "handoff_requested",
+        handoff_requested_at: NOW,
+        ticket_open: true,
+      }),
+      messages: [message({ content: "Do you sell laptops?" }), WEAK_ANSWER],
+    })
+    await page.goto("/support/c-1")
+    await expect(page.getByTestId("team-notice")).toContainText(
+      "You asked for a person"
+    )
+    await expect(page.getByTestId("agent-message")).toHaveCount(0)
+
+    state.thread = {
+      ...state.thread,
+      messages: [
+        message({ content: "Do you sell laptops?" }),
+        WEAK_ANSWER,
+        AGENT_REPLY,
+      ],
+    }
+    await page.clock.fastForward(6000)
+    const reply = page.getByTestId("agent-message")
+    await expect(reply).toContainText("Your refund was sent today.")
+    await expect(reply).toContainText("Support team")
+    // The agent's identity isn't shown, and there's nothing to rate or retry.
+    await expect(reply).not.toContainText("@")
+    await expect(reply.getByRole("button")).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Get a reply" })).toHaveCount(
+      0
+    )
+    await expect(
+      page.getByText("Support team replied: Hi, I've checked")
+    ).toBeAttached()
+    expect(state.sent).toEqual([])
+  })
+
+  test("chats without an open ticket are not polled", async ({ page }) => {
+    await page.clock.install({ time: new Date(NOW) })
+    await mockThread(page, {
+      ...conversation({ title: "Can I return innerwear?" }),
+      messages: [QUESTION, ANSWER],
+    })
+    let loads = 0
+    await page.route(DETAIL, (route) => {
+      loads += 1
+      return route.fallback()
+    })
+    await page.goto("/support/c-1")
+    await expect(page.getByTestId("assistant-message")).toBeVisible()
+    await page.clock.fastForward(20_000)
+    await expect(page.getByTestId("assistant-message")).toBeVisible()
+    expect(loads).toBe(1)
+  })
+
+  test("a reply that passes the chat to the team shows it, and the customer can still ask", async ({
+    page,
+  }) => {
+    const question = message({
+      id: "q-laptop",
+      content: "Do you sell laptops?",
+    })
+    const state = await mockThread(page)
+    await page.route(SEND, async (route) => {
+      await recordSend(route, state)
+      state.thread = {
+        ...conversation({ title: question.content, ticket_open: true }),
+        messages: [question, WEAK_ANSWER],
+      }
+      return fulfillStream(
+        route,
+        sse([
+          ["start", { conversation_id: "c-1", user_message: question }],
+          ["sources", { evidence: "weak", sources: [] }],
+          ["token", { text: WEAK_ANSWER.content }],
+          ["done", { message: WEAK_ANSWER }],
+        ])
+      )
+    })
+    await page.route(HANDOFF, (route) =>
+      json(
+        route,
+        200,
+        conversation({
+          title: question.content,
+          status: "handoff_requested",
+          handoff_requested_at: NOW,
+          ticket_open: true,
+        })
+      )
+    )
+    await page.goto("/support/c-1")
+    await messageBox(page).fill(question.content)
+    await messageBox(page).press("Enter")
+    await expect(page.getByTestId("team-notice")).toContainText(
+      "Our support team has been told about this conversation"
+    )
+    await page.getByRole("button", { name: "Talk to a person" }).click()
+    await expect(page.getByTestId("team-notice")).toContainText(
+      "You asked for a person"
+    )
+    await expect(
+      page.getByRole("button", { name: "Talk to a person" })
+    ).toHaveCount(0)
+  })
+})

@@ -21,6 +21,7 @@ from app.repositories import users
 from app.services.chat import EmbedderFactory
 from app.services.documents import Enqueue
 from app.services.ingestion import SessionFactory
+from app.services.ticket_intake import SuggestionEnqueue
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 RedisClient = Annotated[Redis, Depends(get_redis)]
@@ -85,8 +86,15 @@ def get_ingestion_enqueuer() -> Enqueue:
     return enqueue_ingestion
 
 
+def get_suggestion_enqueuer() -> SuggestionEnqueue:
+    from app.workers.tasks import enqueue_suggestion
+
+    return enqueue_suggestion
+
+
 DocumentStorage = Annotated[LocalFileStorage, Depends(get_document_storage)]
 IngestionEnqueuer = Annotated[Enqueue, Depends(get_ingestion_enqueuer)]
+SuggestionEnqueuer = Annotated[SuggestionEnqueue, Depends(get_suggestion_enqueuer)]
 SessionFactoryDep = Annotated[SessionFactory, Depends(get_session_factory)]
 EmbedderFactoryDep = Annotated[EmbedderFactory, Depends(get_embedder_factory)]
 Llm = Annotated[LlmClient, Depends(get_llm)]

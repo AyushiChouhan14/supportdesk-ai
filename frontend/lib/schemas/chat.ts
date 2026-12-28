@@ -23,7 +23,7 @@ export type Rating = z.infer<typeof ratingSchema>
 
 export const messageSchema = z.object({
   id: z.string(),
-  sender: z.enum(["customer", "assistant"]),
+  sender: z.enum(["customer", "assistant", "agent"]),
   content: z.string(),
   status: z.enum(["complete", "stopped", "failed"]),
   evidence: evidenceSchema.nullable(),
@@ -39,6 +39,8 @@ export const conversationSchema = z.object({
   title: z.string().nullable(),
   status: z.enum(["open", "handoff_requested"]),
   handoff_requested_at: z.string().nullable(),
+  /** A person from the support team will reply here. */
+  ticket_open: z.boolean(),
   created_at: z.string(),
   updated_at: z.string(),
 })

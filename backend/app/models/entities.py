@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -24,6 +25,13 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.chat import ConversationStatus, Evidence, Language, MessageStatus, Sender
 from app.core.documents import MAX_UPLOAD_BYTES, DocumentKind, DocumentStatus
 from app.core.order_status import OrderStatus
+from app.core.tickets import (
+    SuggestionStatus,
+    TicketCategory,
+    TicketPriority,
+    TicketReason,
+    TicketStatus,
+)
 from app.db.base import Base
 from app.llm.embeddings import EMBEDDING_DIMENSION
 
@@ -372,7 +380,15 @@ class Message(Base):
             ondelete="CASCADE",
             name="fk_messages_tenant_conversation",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "author_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL (author_id)",
+            name="fk_messages_tenant_author",
+        ),
         CheckConstraint(f"sender IN ({_sql_values(Sender)})", name="ck_messages_sender"),
+        # Null for an agent's message only once that agent's account is deleted.
+        CheckConstraint("sender = 'agent' OR author_id IS NULL", name="ck_messages_author"),
         CheckConstraint(f"status IN ({_sql_values(MessageStatus)})", name="ck_messages_status"),
         CheckConstraint(
             f"evidence IS NULL OR evidence IN ({_sql_values(Evidence)})",
@@ -401,6 +417,8 @@ class Message(Base):
         UUID(as_uuid=True), nullable=False, index=True
     )
     sender: Mapped[str] = mapped_column(String(32), nullable=False)
+    # The agent who sent an agent message.
+    author_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(
         String(16),
@@ -425,24 +443,86 @@ class Message(Base):
 
 
 class Ticket(Base):
+    """A conversation that needs a person.
+
+    At most one open ticket per conversation (a partial unique index). Every change an
+    agent makes is a compare-and-set on ``version``, so two agents can't overwrite each
+    other. The suggested reply is only a draft: nothing reaches the customer until an
+    agent sends a reply.
+    """
+
     __tablename__ = "tickets"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            ondelete="CASCADE",
+            name="fk_tickets_tenant_conversation",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "assigned_to"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL (assigned_to)",
+            name="fk_tickets_tenant_assignee",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "resolved_by"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL (resolved_by)",
+            name="fk_tickets_tenant_resolver",
+        ),
+        CheckConstraint(f"status IN ({_sql_values(TicketStatus)})", name="ck_tickets_status"),
+        CheckConstraint(f"priority IN ({_sql_values(TicketPriority)})", name="ck_tickets_priority"),
+        CheckConstraint(f"category IN ({_sql_values(TicketCategory)})", name="ck_tickets_category"),
+        CheckConstraint(f"reason IN ({_sql_values(TicketReason)})", name="ck_tickets_reason"),
+        CheckConstraint(
+            f"suggestion_status IN ({_sql_values(SuggestionStatus)})",
+            name="ck_tickets_suggestion_status",
+        ),
+        CheckConstraint(
+            "(status = 'resolved') = (resolved_at IS NOT NULL)", name="ck_tickets_resolved_at"
+        ),
+        CheckConstraint("version >= 1", name="ck_tickets_version_positive"),
+        Index(
+            "uq_tickets_one_open_per_conversation",
+            "tenant_id",
+            "conversation_id",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+        ),
+        Index("ix_tickets_tenant_status_created", "tenant_id", "status", "created_at"),
+        Index("ix_tickets_tenant_conversation", "tenant_id", "conversation_id"),
+    )
+    __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    conversation_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    conversation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default=TicketStatus.OPEN.value)
+    priority: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=TicketPriority.NORMAL.value
     )
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
-    priority: Mapped[str] = mapped_column(String(32), nullable=False, default="normal")
-    category: Mapped[str] = mapped_column(String(64), nullable=False, default="general")
+    category: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=TicketCategory.OTHER.value
+    )
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
     suggested_reply: Mapped[str | None] = mapped_column(Text, nullable=True)
-    assigned_to: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    suggestion_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=SuggestionStatus.NONE.value
     )
+    suggestion_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    assigned_to: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Last time an agent replied from this ticket.
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
 
 
 class ActionRequest(Base):
@@ -485,8 +565,14 @@ class AuditLog(Base):
 LLM_USAGE_STATUSES = ("ok", "stopped", "failed")
 
 
+class LlmUsageKind(StrEnum):
+    CHAT_REPLY = "chat_reply"
+    TICKET_SUGGESTION = "ticket_suggestion"
+
+
 class LlmUsage(Base):
-    """One row per assistant reply that called an LLM, kept for cost and speed metrics.
+    """One row per assistant reply or ticket suggestion that called an LLM, kept for cost
+    and speed metrics.
 
     Deleting the conversation or message only clears the link, so totals stay correct.
     """
@@ -514,6 +600,7 @@ class LlmUsage(Base):
             "status IN ({})".format(", ".join(f"'{s}'" for s in LLM_USAGE_STATUSES)),
             name="ck_llm_usage_status",
         ),
+        CheckConstraint(f"kind IN ({_sql_values(LlmUsageKind)})", name="ck_llm_usage_kind"),
         Index("ix_llm_usage_tenant_created", "tenant_id", "created_at"),
     )
 
@@ -523,6 +610,12 @@ class LlmUsage(Base):
     )
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     message_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    kind: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=LlmUsageKind.CHAT_REPLY.value,
+        server_default=LlmUsageKind.CHAT_REPLY.value,
+    )
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     model: Mapped[str] = mapped_column(String(128), nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

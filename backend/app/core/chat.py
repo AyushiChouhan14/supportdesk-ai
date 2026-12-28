@@ -6,6 +6,8 @@ MAX_MESSAGE_CHARS = 2000
 class Sender(StrEnum):
     CUSTOMER = "customer"
     ASSISTANT = "assistant"
+    # A support agent's reply, sent from a ticket. Only POST /tickets/{id}/reply writes these.
+    AGENT = "agent"
 
 
 class MessageStatus(StrEnum):

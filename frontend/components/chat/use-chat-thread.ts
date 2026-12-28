@@ -33,6 +33,8 @@ export type LiveReply = {
 
 const SETTLE_ATTEMPTS = 6
 const SETTLE_DELAY_MS = 400
+/** How often to check for a support agent's reply while a ticket is open. */
+export const AGENT_POLL_MS = 5000
 
 export function conversationsKey(user: User) {
   return ["tenant", user.tenant.id, "user", user.id, "conversations"] as const
@@ -59,13 +61,18 @@ export function useChatThread(conversationId: string) {
   const key = threadKey(user, conversationId)
   const path = `/conversations/${encodeURIComponent(conversationId)}`
 
+  const [live, setLiveState] = useState<LiveReply | null>(null)
+
   const thread = useQuery({
     queryKey: key,
     queryFn: () => request(path, conversationDetailSchema),
     retry: false,
+    // While a person is handling the chat, check for their reply. Not during a stream,
+    // which owns the cached thread until it ends.
+    refetchInterval: (query) =>
+      query.state.data?.ticket_open && live === null ? AGENT_POLL_MS : false,
   })
 
-  const [live, setLiveState] = useState<LiveReply | null>(null)
   const liveRef = useRef<LiveReply | null>(null)
   const [error, setError] = useState<string | null>(null)
   const controller = useRef<AbortController | null>(null)
@@ -138,6 +145,8 @@ export function useChatThread(conversationId: string) {
     if (controller.current) return false
     const abort = new AbortController()
     controller.current = abort
+    // A poll landing mid-stream would overwrite the question the stream just added.
+    void queryClient.cancelQueries({ queryKey: key, exact: true })
     setError(null)
     setLive({
       pendingQuestion: question,
@@ -173,6 +182,8 @@ export function useChatThread(conversationId: string) {
         setLive(null)
         setError("The reply was cut off. You can retry it.")
         void queryClient.invalidateQueries({ queryKey: key, exact: true })
+      } else {
+        void refreshStatus()
       }
       return true
     } catch {
@@ -184,6 +195,22 @@ export function useChatThread(conversationId: string) {
     } finally {
       if (controller.current === abort) controller.current = null
       refreshList()
+    }
+  }
+
+  /** A reply can pass the chat to the support team; the stream doesn't say so. */
+  async function refreshStatus() {
+    try {
+      const saved = await request(path, conversationSchema)
+      if (controller.current) return
+      updateThread((t) => ({
+        ...t,
+        status: saved.status,
+        handoff_requested_at: saved.handoff_requested_at,
+        ticket_open: saved.ticket_open,
+      }))
+    } catch {
+      // The next poll or a reload shows it.
     }
   }
 

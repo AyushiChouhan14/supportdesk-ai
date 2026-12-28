@@ -13,6 +13,7 @@ from sqlalchemy.pool import NullPool
 from app.core.config import get_settings
 from app.core.documents import DocumentStatus
 from app.core.storage import get_storage
+from app.llm.client import build_llm_client
 from app.llm.embeddings import get_embedder
 from app.services.ingestion import (
     GAVE_UP_MESSAGE,
@@ -22,11 +23,13 @@ from app.services.ingestion import (
     ingest_document,
     mark_status,
 )
+from app.services.ticket_intake import draft_suggestion, mark_suggestion_failed
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 
 INGEST_TASK = "supportdesk.documents.ingest"
+SUGGEST_TASK = "supportdesk.tickets.suggest_reply"
 MAX_ATTEMPTS = 5
 RETRY_BACKOFF_SECONDS = 10
 RETRY_BACKOFF_MAX_SECONDS = 600
@@ -113,3 +116,40 @@ def ingest_document_task(self: Task, tenant_id: str, document_id: str) -> dict[s
 
 def enqueue_ingestion(tenant_id: uuid.UUID, document_id: uuid.UUID) -> None:
     ingest_document_task.delay(str(tenant_id), str(document_id))
+
+
+@celery_app.task(
+    name=SUGGEST_TASK,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    soft_time_limit=180,
+    time_limit=200,
+)
+def suggest_reply_task(tenant_id: str, ticket_id: str) -> dict[str, Any]:
+    """Drafts a ticket's suggested reply. Not retried: the LLM client already retries and
+    falls back, and an agent can ask for another draft from the ticket."""
+    tenant = uuid.UUID(tenant_id)
+    ticket = uuid.UUID(ticket_id)
+    settings = get_settings()
+
+    async def work(sessions: SessionFactory) -> str | None:
+        llm = build_llm_client(settings)
+        try:
+            status = await draft_suggestion(sessions, llm, tenant, ticket)
+        finally:
+            await llm.aclose()
+        return status.value if status else None
+
+    try:
+        return {"status": run_with_sessions(work)}
+    except Exception:
+        logger.exception("ticket suggestion task failed", extra={"ticket_id": ticket_id})
+        try:
+            run_with_sessions(lambda sessions: mark_suggestion_failed(sessions, tenant, ticket))
+        except Exception:
+            logger.exception("could not record suggestion failure", extra={"ticket_id": ticket_id})
+        return {"status": "failed"}
+
+
+def enqueue_suggestion(tenant_id: uuid.UUID, ticket_id: uuid.UUID) -> None:
+    suggest_reply_task.delay(str(tenant_id), str(ticket_id))

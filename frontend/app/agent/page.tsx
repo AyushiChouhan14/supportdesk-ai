@@ -1,14 +1,19 @@
+import { TicketInbox } from "@/components/agent/ticket-inbox"
 import { Greeting } from "@/components/auth/current-user"
-import { EmptyState } from "@/components/state-views"
+import { parseInboxFilters } from "@/lib/schemas/tickets"
 
-export default function AgentPage() {
+type SearchParams = Promise<Record<string, string | string[] | undefined>>
+
+export default async function AgentPage({
+  searchParams,
+}: {
+  searchParams: SearchParams
+}) {
+  const filters = parseInboxFilters(await searchParams)
   return (
     <>
       <Greeting title="Ticket queue" />
-      <EmptyState
-        title="No open tickets"
-        description="Tickets that need a person, including refund approvals, will appear here."
-      />
+      <TicketInbox filters={filters} />
     </>
   )
 }

@@ -13,6 +13,7 @@ import {
 import { useId, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { formatDateTime } from "@/lib/format"
 import {
   splitCitations,
   type ChatMessage,
@@ -39,6 +40,31 @@ export function CustomerMessage({
       {sending ? (
         <span className="text-xs text-muted-foreground">Sending…</span>
       ) : null}
+    </li>
+  )
+}
+
+/** A reply written by a person on the support team. Their identity isn't shown. */
+export function AgentMessage({
+  content,
+  createdAt,
+}: {
+  content: string
+  createdAt: string
+}) {
+  return (
+    <li className="flex flex-col items-start gap-1" data-testid="agent-message">
+      <span className="flex items-center gap-1 text-xs font-medium text-primary">
+        <UserRound className="size-3.5" aria-hidden />
+        Support team
+        <span className="sr-only"> said:</span>
+      </span>
+      <p className="max-w-[85%] rounded-2xl rounded-bl-md bg-primary/10 px-4 py-2 break-words whitespace-pre-wrap ring-1 ring-primary/20">
+        {content}
+      </p>
+      <time dateTime={createdAt} className="text-xs text-muted-foreground">
+        {formatDateTime(createdAt)}
+      </time>
     </li>
   )
 }

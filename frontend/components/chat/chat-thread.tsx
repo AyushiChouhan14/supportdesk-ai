@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
 
 import {
+  AgentMessage,
   AssistantMessage,
   CustomerMessage,
 } from "@/components/chat/chat-message"
@@ -51,17 +52,20 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
     scrolledToEnd.current = true
   }, [messages.length, live?.text, live?.pendingQuestion])
 
-  // Announce finished replies once, rather than every streamed word.
+  // Announce finished replies once, rather than every streamed word. Agent replies
+  // arrive by polling, so they're announced the same way.
   const announced = useRef<string | null>(null)
   useEffect(() => {
-    if (busy || !last || last.sender !== "assistant") return
+    if (busy || !last || last.sender === "customer") return
     if (announced.current === null) {
       announced.current = last.id // already on screen when the page opened
       return
     }
     if (announced.current === last.id) return
     announced.current = last.id
-    setAnnouncement(`Assistant replied: ${last.content}`)
+    setAnnouncement(
+      `${last.sender === "agent" ? "Support team" : "Assistant"} replied: ${last.content}`
+    )
   }, [busy, last])
 
   if (thread.isPending) return <LoadingState label="Loading conversation…" />
@@ -97,6 +101,7 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
 
   const conversation = thread.data
   const handoff = conversation.status === "handoff_requested"
+  const withTeam = handoff || conversation.ticket_open
   const canRetry =
     !busy &&
     last !== undefined &&
@@ -112,6 +117,7 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
           ? (rating: Parameters<typeof chat.rate>[1]) =>
               chat.rate(message, rating)
           : undefined,
+      // Still offered when the team was told automatically: asking raises the priority.
       onRequestPerson:
         !handoff && (message.evidence === "weak" || message.status === "failed")
           ? chat.requestPerson
@@ -123,17 +129,19 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
     <div className="flex flex-1 flex-col gap-4">
       <ThreadHeader title={conversation.title} handoff={handoff} />
 
-      {handoff ? (
+      {withTeam ? (
         <p
           role="status"
+          data-testid="team-notice"
           className="flex items-start gap-2 rounded-xl bg-primary/5 p-3 text-sm ring-1 ring-primary/20"
         >
           <UserRound
             className="mt-0.5 size-4 shrink-0 text-primary"
             aria-hidden
           />
-          You asked for a person. Our support team has your request and will
-          follow up on this conversation.
+          {handoff
+            ? "You asked for a person. Our support team has your request and will reply in this conversation."
+            : "Our support team has been told about this conversation and will reply here."}
         </p>
       ) : null}
 
@@ -177,6 +185,12 @@ export function ChatThread({ conversationId }: { conversationId: string }) {
           {messages.map((message) =>
             message.sender === "customer" ? (
               <CustomerMessage key={message.id} content={message.content} />
+            ) : message.sender === "agent" ? (
+              <AgentMessage
+                key={message.id}
+                content={message.content}
+                createdAt={message.created_at}
+              />
             ) : live?.replacing && message.id === last?.id ? null : (
               <AssistantMessage
                 key={message.id}

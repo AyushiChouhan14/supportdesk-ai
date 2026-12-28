@@ -10,6 +10,7 @@ from app.api.deps import (
     Llm,
     RedisClient,
     SessionFactoryDep,
+    SuggestionEnqueuer,
 )
 from app.api.sse import EventStreamResponse
 from app.schemas.chat import (
@@ -72,10 +73,15 @@ async def _stream(
     session_factory: SessionFactoryDep,
     embedder_factory: EmbedderFactoryDep,
     llm: Llm,
+    enqueue_suggestion: SuggestionEnqueuer,
 ) -> EventStreamResponse:
     turn = await chat.begin_turn(session, redis, settings, customer, conversation_id, content)
     events = chat.run_turn(
-        turn, session_factory=session_factory, embedder_factory=embedder_factory, llm=llm
+        turn,
+        session_factory=session_factory,
+        embedder_factory=embedder_factory,
+        llm=llm,
+        enqueue_suggestion=enqueue_suggestion,
     )
     return EventStreamResponse(events, on_close=turn.lock.release)
 
@@ -91,10 +97,11 @@ async def send_message(
     session_factory: SessionFactoryDep,
     embedder_factory: EmbedderFactoryDep,
     llm: Llm,
+    enqueue_suggestion: SuggestionEnqueuer,
 ) -> EventStreamResponse:
     return await _stream(
         conversation_id, body.content, customer, session, redis, settings,
-        session_factory, embedder_factory, llm,
+        session_factory, embedder_factory, llm, enqueue_suggestion,
     )  # fmt: skip
 
 
@@ -108,19 +115,26 @@ async def retry_reply(
     session_factory: SessionFactoryDep,
     embedder_factory: EmbedderFactoryDep,
     llm: Llm,
+    enqueue_suggestion: SuggestionEnqueuer,
 ) -> EventStreamResponse:
     """Replaces the latest reply (finished, stopped or failed) with a new one."""
     return await _stream(
         conversation_id, None, customer, session, redis, settings,
-        session_factory, embedder_factory, llm,
+        session_factory, embedder_factory, llm, enqueue_suggestion,
     )  # fmt: skip
 
 
 @router.post("/conversations/{conversation_id}/handoff", response_model=ConversationOut)
 async def request_handoff(
-    conversation_id: uuid.UUID, customer: CustomerUser, session: DbSession
+    conversation_id: uuid.UUID,
+    customer: CustomerUser,
+    session: DbSession,
+    enqueue_suggestion: SuggestionEnqueuer,
 ) -> ConversationOut:
-    return await conversations.request_handoff(session, customer, conversation_id)
+    """Asks for a person: opens a ticket for the support team (or reuses the open one)."""
+    return await conversations.request_handoff(
+        session, enqueue_suggestion, customer, conversation_id
+    )
 
 
 @router.put("/messages/{message_id}/feedback", response_model=FeedbackOut)

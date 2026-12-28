@@ -260,6 +260,22 @@ _MOCK_LEADS = {
 }
 
 
+_SUGGESTION_PROMPT = "You draft replies for a human support agent"
+_MOCK_SUGGESTIONS = {
+    "en": (
+        "Hi, thanks for your patience. I'm from the support team and I'm looking into this "
+        "for you now. I'll update you here as soon as I can."
+    ),
+    "hinglish": (
+        "Hi, aapke patience ke liye thanks. Main support team se hoon aur abhi aapka issue "
+        "dekh raha hoon. Jaise hi update milega, main yahin bataunga."
+    ),
+    "hi": (
+        "नमस्ते, धैर्य रखने के लिए धन्यवाद। मैं सपोर्ट टीम से हूँ और अभी आपका मामला देख रहा हूँ। "
+        "जैसे ही कोई अपडेट होगा, मैं यहीं बताऊँगा।"
+    ),
+}
+
 _ORDER_NUMBER = re.compile(r"\b[A-Za-z]{2,5}-\d{3,8}\b")
 _RECENT_LOOKUPS = re.compile(r"<recent_lookups>(.*?)</recent_lookups>", re.DOTALL)
 _CUSTOMER_MESSAGE = re.compile(r"<customer_message>\n?(.*?)\n?</customer_message>", re.DOTALL)
@@ -318,7 +334,8 @@ class MockProvider:
     It doesn't understand the question. It quotes the first sentences of the first source
     in the prompt and cites it, or replies NO_ANSWER when there are no sources, so the
     whole chat flow (streaming, citations, weak evidence) works without an API key.
-    With tools it calls one tool chosen by keywords, then summarises the result.
+    With tools it calls one tool chosen by keywords, then summarises the result. Asked
+    for a ticket's suggested reply, it writes a fixed holding reply in the right language.
     """
 
     name = "mock"
@@ -349,7 +366,10 @@ class MockProvider:
             yield Usage(prompt_tokens=prompt_tokens, completion_tokens=8)
             yield ToolCalls((_mock_tool_call(messages),))
             return
-        if tools:
+        if system.startswith(_SUGGESTION_PROMPT):
+            code = language.group(1) if language else "en"
+            reply = _MOCK_SUGGESTIONS.get(code, _MOCK_SUGGESTIONS["en"])
+        elif tools:
             reply = _mock_tool_summary(tool_results)
         elif sources:
             number, body = sources[0]

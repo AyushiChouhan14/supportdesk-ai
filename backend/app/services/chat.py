@@ -29,6 +29,7 @@ from app.core.errors import (
     UnprocessableError,
 )
 from app.core.order_status import ORDER_NUMBER
+from app.core.tickets import TicketReason
 from app.llm.client import CallStats, LlmClient
 from app.llm.embeddings import Embedder
 from app.llm.prompts import (
@@ -58,6 +59,7 @@ from app.services.order_tools import (
 )
 from app.services.rate_limit import check_chat_allowed
 from app.services.retrieval import Retrieval, RetrievedChunk
+from app.services.ticket_intake import SuggestionEnqueue, hand_to_worker, open_ticket
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,7 @@ LOCK_TTL_SECONDS = 180
 UNCITED_SOURCES_SHOWN = 3
 REPLY_IN_PROGRESS = "A reply is already being written in this conversation"
 NOTHING_TO_RETRY = "There's no question to answer again yet"
+AGENT_REPLIED = "Our support team has already replied here. Send a new message instead."
 REPLY_FAILED = "Sorry, I couldn't finish this reply. Please try again."
 
 GREETING_REPLY = {
@@ -156,6 +159,11 @@ class Turn:
     history: list[HistoryTurn]
     lock: ReplyLock
 
+    def customer_messages(self) -> list[str]:
+        """The question and the customer's earlier messages, newest first (for triage)."""
+        earlier = [t.content for t in reversed(self.history) if t.sender == Sender.CUSTOMER]
+        return [self.question, *earlier]
+
 
 def _title(content: str) -> str:
     line = " ".join(content.split())
@@ -217,6 +225,9 @@ async def begin_turn(
             )
             if index is None:
                 raise UnprocessableError(NOTHING_TO_RETRY)
+            # A retry replaces the assistant's reply; it must never delete an agent's.
+            if any(row.sender == Sender.AGENT for row in rows[index + 1 :]):
+                raise UnprocessableError(AGENT_REPLIED)
             question = rows[index]
             await conversations.delete_messages(
                 session, customer.tenant_id, [row.id for row in rows[index + 1 :]]
@@ -290,6 +301,9 @@ _USAGE_STATUS = {
 class _Reply:
     turn: Turn
     session_factory: SessionFactory
+    enqueue_suggestion: SuggestionEnqueue | None = None
+    # Set when the reply means a person should take over (weak evidence).
+    escalation: TicketReason | None = None
     text: str = ""
     evidence: Evidence | None = None
     provided: list[RetrievedChunk] = field(default_factory=list)
@@ -309,11 +323,20 @@ class _Reply:
             for n, c in enumerate(self.provided[:UNCITED_SOURCES_SHOWN], start=1)
         ]
 
+    def _failed_tools(self) -> list[str]:
+        return [call["name"] for call in self.tool_calls if call.get("status") == "failed"]
+
+    def _ticket_reason(self) -> TicketReason | None:
+        if self._failed_tools():
+            return TicketReason.TOOL_FAILURE
+        return self.escalation
+
     async def save(self, status: MessageStatus) -> MessageOut:
         if self.stats is not None:
             self.stats.finish()
         sources = [source.model_dump(mode="json") for source in self.sources(final=True)]
         turn = self.turn
+        reason = self._ticket_reason()
         async with self.session_factory() as session:
             message = Message(
                 tenant_id=turn.tenant_id,
@@ -355,8 +378,24 @@ class _Reply:
                 )
                 .values(updated_at=func.now())
             )
+            # In the same transaction as the reply: a weak answer or a failed lookup is
+            # never saved without its ticket.
+            opened = None
+            if reason is not None:
+                opened = await open_ticket(
+                    session,
+                    tenant_id=turn.tenant_id,
+                    conversation_id=turn.conversation_id,
+                    reason=reason,
+                    customer_messages=turn.customer_messages(),
+                    failed_tools=self._failed_tools(),
+                )
             await session.commit()
             saved = message_out(message)
+            if opened is not None and opened.created and self.enqueue_suggestion is not None:
+                await hand_to_worker(
+                    session, self.enqueue_suggestion, turn.tenant_id, opened.ticket_id
+                )
         self.saved = True
         self._log(saved, status)
         return saved
@@ -396,6 +435,8 @@ class _Reply:
         self.text = replies[self.turn.language]
         self.evidence = evidence
         self.provided = []
+        if evidence is Evidence.WEAK:
+            self.escalation = TicketReason.WEAK_EVIDENCE
         yield ChatEvent("token", {"text": self.text})
         message = await self.save(MessageStatus.COMPLETE)
         yield ChatEvent("done", {"message": message.model_dump(mode="json")})
@@ -563,6 +604,7 @@ async def run_turn(
     session_factory: SessionFactory,
     embedder_factory: EmbedderFactory,
     llm: LlmClient,
+    enqueue_suggestion: SuggestionEnqueue | None = None,
 ) -> AsyncIterator[ChatEvent]:
     """Streams ``start``, then ``sources`` and ``token`` events, then ``done`` or ``error``.
 
@@ -575,8 +617,12 @@ async def run_turn(
 
     If the customer stops the reply (the connection closes), the partial reply is saved as
     stopped. The reply lock is always released.
+
+    A weak-evidence reply, or one where an order lookup failed, opens a ticket for the
+    support team (or updates the open one); its suggested reply is queued with
+    ``enqueue_suggestion``.
     """
-    reply = _Reply(turn, session_factory)
+    reply = _Reply(turn, session_factory, enqueue_suggestion)
     try:
         yield ChatEvent(
             "start",

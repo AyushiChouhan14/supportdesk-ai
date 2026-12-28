@@ -42,6 +42,8 @@ class ConversationOut(BaseModel):
     title: str | None
     status: ConversationStatus
     handoff_requested_at: datetime | None
+    # A support agent will follow up here; the page polls for their reply meanwhile.
+    ticket_open: bool
     created_at: datetime
     updated_at: datetime
 

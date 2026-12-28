@@ -63,12 +63,10 @@ PENDING_SINGLE_COLUMN_LINKS = {
     ("action_requests", "approved_by"),
     ("action_requests", "order_item_id"),
     ("audit_logs", "actor_id"),
-    ("tickets", "assigned_to"),
-    ("tickets", "conversation_id"),
 }
 STORE_TABLES = {"products", "product_variants", "orders", "order_items"}
 KNOWLEDGE_TABLES = {"documents", "chunks"}
-CHAT_TABLES = {"conversations", "messages", "feedback", "llm_usage"}
+CHAT_TABLES = {"conversations", "messages", "feedback", "llm_usage", "tickets"}
 
 
 def _links_between_tenant_tables():
@@ -112,6 +110,28 @@ def test_usage_links_clear_only_their_own_column() -> None:
     actions = {constraint.name: constraint.ondelete for constraint in table.foreign_key_constraints}
     assert actions["fk_llm_usage_tenant_conversation"] == "SET NULL (conversation_id)"
     assert actions["fk_llm_usage_tenant_message"] == "SET NULL (message_id)"
+
+
+def test_ticket_and_author_links_clear_only_their_own_column() -> None:
+    tickets = Base.metadata.tables["tickets"]
+    actions = {c.name: c.ondelete for c in tickets.foreign_key_constraints}
+    assert actions["fk_tickets_tenant_conversation"] == "CASCADE"
+    assert actions["fk_tickets_tenant_assignee"] == "SET NULL (assigned_to)"
+    assert actions["fk_tickets_tenant_resolver"] == "SET NULL (resolved_by)"
+    messages = Base.metadata.tables["messages"]
+    actions = {c.name: c.ondelete for c in messages.foreign_key_constraints}
+    assert actions["fk_messages_tenant_author"] == "SET NULL (author_id)"
+
+
+def test_one_open_ticket_per_conversation_is_a_partial_unique_index() -> None:
+    index = next(
+        i
+        for i in Base.metadata.tables["tickets"].indexes
+        if i.name == "uq_tickets_one_open_per_conversation"
+    )
+    assert index.unique
+    assert [c.name for c in index.columns] == ["tenant_id", "conversation_id"]
+    assert str(index.dialect_options["postgresql"]["where"]) == "status = 'open'"
 
 
 def test_money_is_stored_as_integer_paise() -> None:

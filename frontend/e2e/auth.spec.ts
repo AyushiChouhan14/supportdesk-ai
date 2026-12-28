@@ -237,11 +237,17 @@ test.describe("role layouts", () => {
 
   test("admins can open the agent queue", async ({ page }) => {
     await mockSession(page, "admin")
+    const asked: string[] = []
+    await page.route(/\/api\/tickets\?/, (route) => {
+      asked.push(route.request().url())
+      return json(route, 200, { items: [], total: 0, limit: 20, offset: 0 })
+    })
     await page.goto("/agent")
     await expect(
       page.getByRole("heading", { name: "Ticket queue" })
     ).toBeVisible()
     await expect(page.getByText("No open tickets")).toBeVisible()
+    expect(asked.length).toBeGreaterThan(0)
   })
 
   test("shows the session check while it is in flight", async ({ page }) => {

@@ -59,7 +59,7 @@ from alembic.config import Config
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_ingestion_enqueuer
+from app.api.deps import get_ingestion_enqueuer, get_suggestion_enqueuer
 from app.core.redis import get_redis
 from app.db.session import engine, get_db
 from app.main import app
@@ -138,8 +138,17 @@ def enqueued() -> list[tuple[uuid.UUID, uuid.UUID]]:
 
 
 @pytest.fixture()
+def suggestions_queued() -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Suggested replies the API asked for, as (tenant_id, ticket_id). Nothing reaches Celery."""
+    return []
+
+
+@pytest.fixture()
 async def client(
-    db_session: AsyncSession, redis_client: Redis, enqueued: list[tuple[uuid.UUID, uuid.UUID]]
+    db_session: AsyncSession,
+    redis_client: Redis,
+    enqueued: list[tuple[uuid.UUID, uuid.UUID]],
+    suggestions_queued: list[tuple[uuid.UUID, uuid.UUID]],
 ) -> AsyncIterator[httpx.AsyncClient]:
     async def override_get_db() -> AsyncIterator[AsyncSession]:
         yield db_session
@@ -147,9 +156,13 @@ async def client(
     def record(tenant_id: uuid.UUID, document_id: uuid.UUID) -> None:
         enqueued.append((tenant_id, document_id))
 
+    def record_suggestion(tenant_id: uuid.UUID, ticket_id: uuid.UUID) -> None:
+        suggestions_queued.append((tenant_id, ticket_id))
+
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_redis] = lambda: redis_client
     app.dependency_overrides[get_ingestion_enqueuer] = lambda: record
+    app.dependency_overrides[get_suggestion_enqueuer] = lambda: record_suggestion
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as test_client:
         yield test_client

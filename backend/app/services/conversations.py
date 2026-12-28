@@ -7,14 +7,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.chat import RATING_VALUES, ConversationStatus, Rating, Sender
 from app.core.errors import NotFoundError, UnprocessableError
+from app.core.tickets import TicketReason
 from app.models import Conversation, Feedback, Message, User
 from app.repositories import conversations
+from app.repositories import tickets as tickets_repo
 from app.schemas.chat import (
     ConversationDetail,
     ConversationOut,
     FeedbackOut,
     MessageOut,
     SourceOut,
+)
+from app.services.ticket_intake import (
+    SuggestionEnqueue,
+    hand_to_worker,
+    open_ticket,
+    recent_customer_messages,
 )
 
 # Same response for "doesn't exist", "another customer's" and "another tenant's".
@@ -48,15 +56,23 @@ def message_out(message: Message, rating: int | None = None) -> MessageOut:
     )
 
 
-def conversation_out(conversation: Conversation) -> ConversationOut:
+def conversation_out(conversation: Conversation, ticket_open: bool = False) -> ConversationOut:
     return ConversationOut(
         id=conversation.id,
         title=conversation.title,
         status=ConversationStatus(conversation.status),
         handoff_requested_at=conversation.handoff_requested_at,
+        ticket_open=ticket_open,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
     )
+
+
+async def _ticket_open(session: AsyncSession, conversation: Conversation) -> bool:
+    found = await tickets_repo.open_conversation_ids(
+        session, conversation.tenant_id, [conversation.id]
+    )
+    return conversation.id in found
 
 
 async def _owned(
@@ -84,7 +100,10 @@ async def start_conversation(session: AsyncSession, customer: User) -> tuple[Con
 
 async def list_conversations(session: AsyncSession, customer: User) -> list[ConversationOut]:
     rows = await conversations.list_for_customer(session, customer.tenant_id, customer.id)
-    return [conversation_out(row) for row in rows]
+    with_ticket = await tickets_repo.open_conversation_ids(
+        session, customer.tenant_id, [row.id for row in rows]
+    )
+    return [conversation_out(row, row.id in with_ticket) for row in rows]
 
 
 async def get_conversation(
@@ -93,25 +112,38 @@ async def get_conversation(
     conversation = await _owned(session, customer, conversation_id)
     rows = await conversations.messages(session, customer.tenant_id, conversation.id)
     return ConversationDetail(
-        **conversation_out(conversation).model_dump(),
+        **conversation_out(conversation, await _ticket_open(session, conversation)).model_dump(),
         messages=[message_out(row, row.feedback.rating if row.feedback else None) for row in rows],
     )
 
 
 async def request_handoff(
-    session: AsyncSession, customer: User, conversation_id: uuid.UUID
+    session: AsyncSession,
+    enqueue_suggestion: SuggestionEnqueue,
+    customer: User,
+    conversation_id: uuid.UUID,
 ) -> ConversationOut:
-    """Records that the customer wants a person. Agents pick these up from Phase 5."""
+    """Records that the customer wants a person and opens a ticket for the agents (or
+    raises the priority of the one already open). Asking again changes nothing."""
     conversation = await _owned(session, customer, conversation_id, for_update=True)
     if conversation.status != ConversationStatus.HANDOFF_REQUESTED:
         conversation.status = ConversationStatus.HANDOFF_REQUESTED.value
         conversation.handoff_requested_at = func.now()
         conversation.updated_at = func.now()
-        await session.commit()
-        await session.refresh(conversation)
-    else:
-        await session.commit()  # releases the row lock
-    return conversation_out(conversation)
+    opened = await open_ticket(
+        session,
+        tenant_id=customer.tenant_id,
+        conversation_id=conversation.id,
+        reason=TicketReason.CUSTOMER_REQUEST,
+        customer_messages=await recent_customer_messages(
+            session, customer.tenant_id, conversation.id
+        ),
+    )
+    await session.commit()
+    await session.refresh(conversation)
+    if opened.created:
+        await hand_to_worker(session, enqueue_suggestion, customer.tenant_id, opened.ticket_id)
+    return conversation_out(conversation, ticket_open=True)
 
 
 async def _rateable(session: AsyncSession, customer: User, message_id: uuid.UUID) -> Message:
