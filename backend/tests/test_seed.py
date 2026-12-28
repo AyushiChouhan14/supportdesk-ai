@@ -13,7 +13,7 @@ from app.core.order_status import OrderStatus
 from app.core.security import verify_password
 from app.db.seed import POLICIES, POLICY_DIR, SeedError, seed
 from app.llm.embeddings import FakeEmbedder
-from app.models import Document, Order, OrderItem, Product, ProductVariant, Tenant, User
+from app.models import Chunk, Document, Order, OrderItem, Product, ProductVariant, Tenant, User
 from app.services.ingestion import ingest_document
 
 TEST_PASSWORD = "test-only-password"
@@ -190,6 +190,11 @@ def test_seeded_policies_match_the_spec() -> None:
     returns = (POLICY_DIR / "return-policy.md").read_text()
     refunds = (POLICY_DIR / "refund-policy.md").read_text()
     assert "within 14 days of delivery" in returns
+    assert "delivery date shown on your order is day 0" in returns
+    assert "day 14 is the last day" in returns and "11:59 pm IST" in returns
+    assert "delivered on 1 March can be returned or exchanged until 11:59 pm IST on 15 March" in (
+        returns
+    )
     assert "Innerwear is not returnable" in returns
     assert "only possible if the new size is in stock" in returns
     assert "Every refund needs approval from a support agent" in refunds
@@ -234,6 +239,138 @@ async def test_seed_restores_a_missing_policy_file(db_session) -> None:
 
     assert await seed(db_session, seed_settings()) is False
     assert storage.exists(document.storage_key)
+
+
+RETURN_TITLE = "Return and exchange policy"
+OLD_SENTENCE = "Items should be unused and unwashed"
+NEW_SENTENCE = "Items should be unworn and unwashed, with every tag still attached."
+
+
+@pytest.fixture
+def policy_dir(tmp_path, monkeypatch):
+    """A writable copy of the policy files that the seed reads instead of the real ones."""
+    for _, filename in POLICIES:
+        (tmp_path / filename).write_bytes((POLICY_DIR / filename).read_bytes())
+    monkeypatch.setattr("app.db.seed.POLICY_DIR", tmp_path)
+    return tmp_path
+
+
+def edit_return_policy(policy_dir) -> None:
+    path = policy_dir / "return-policy.md"
+    text = path.read_text()
+    assert OLD_SENTENCE in text
+    path.write_text(text.replace(OLD_SENTENCE, NEW_SENTENCE))
+
+
+async def _ingest(db_session, document: Document) -> None:
+    result = await ingest_document(
+        session_factory_for(db_session),
+        upload_storage(),
+        FakeEmbedder(),
+        document.tenant_id,
+        document.id,
+    )
+    assert result.outcome == "ready"
+
+
+async def _return_policies(db_session) -> list[Document]:
+    return list(
+        await db_session.scalars(
+            select(Document).where(Document.title == RETURN_TITLE).order_by(Document.tenant_id)
+        )
+    )
+
+
+async def test_seed_updates_an_edited_policy_in_place(db_session, policy_dir) -> None:
+    await seed(db_session, seed_settings())
+    before = await _return_policies(db_session)
+    assert len(before) == len(DEMO_SLUGS)
+    ids = [(d.id, d.storage_key, d.content_hash) for d in before]
+    total = await db_session.scalar(select(func.count()).select_from(Document))
+
+    edit_return_policy(policy_dir)
+    enqueued: list[tuple] = []
+    assert await seed(db_session, seed_settings(), enqueue=lambda t, d: enqueued.append((t, d)))
+
+    after = await _return_policies(db_session)
+    assert [(d.id, d.storage_key) for d in after] == [(i, key) for i, key, _ in ids]
+    assert await db_session.scalar(select(func.count()).select_from(Document)) == total
+    # Only the edited policy is queued again, once per tenant.
+    assert sorted(enqueued) == sorted((d.tenant_id, d.id) for d in after)
+    storage = upload_storage()
+    for document, (_, _, old_hash) in zip(after, ids, strict=True):
+        data = storage.read(document.storage_key)
+        assert NEW_SENTENCE.encode() in data
+        assert document.content_hash == hashlib.sha256(data).hexdigest() != old_hash
+        assert document.size_bytes == len(data)
+        assert (document.status, document.error, document.attempts) == ("queued", None, 0)
+
+    enqueued.clear()
+    assert (
+        await seed(db_session, seed_settings(), enqueue=lambda t, d: enqueued.append((t, d)))
+        is False
+    )
+    assert enqueued == []
+
+
+async def test_reingesting_an_updated_policy_replaces_its_chunks(db_session, policy_dir) -> None:
+    await seed(db_session, seed_settings())
+    for document in await _return_policies(db_session):
+        await _ingest(db_session, document)
+
+    edit_return_policy(policy_dir)
+    await seed(db_session, seed_settings())
+    for document in await _return_policies(db_session):
+        await _ingest(db_session, document)
+        await db_session.refresh(document)
+        assert document.status == "ready"
+        chunks = "\n".join(
+            await db_session.scalars(
+                select(Chunk.content).where(
+                    Chunk.tenant_id == document.tenant_id, Chunk.document_id == document.id
+                )
+            )
+        )
+        assert NEW_SENTENCE in chunks and OLD_SENTENCE not in chunks
+        assert document.chunk_count >= 3
+
+
+async def test_seed_updates_the_oldest_document_with_the_policy_title(
+    db_session, policy_dir
+) -> None:
+    await seed(db_session, seed_settings())
+    seeded = (await _return_policies(db_session))[0]
+    copy = Document(
+        tenant_id=seeded.tenant_id,
+        title=RETURN_TITLE,
+        filename="admin-copy.md",
+        kind="markdown",
+        size_bytes=1,
+        content_hash="0" * 64,
+        storage_key=f"{seeded.tenant_id}/admin-copy.md",
+        status="ready",
+        created_at=seeded.created_at + timedelta(days=1),
+    )
+    db_session.add(copy)
+    await db_session.flush()
+
+    edit_return_policy(policy_dir)
+    await seed(db_session, seed_settings())
+    await db_session.refresh(seeded)
+    await db_session.refresh(copy)
+    assert NEW_SENTENCE.encode() in upload_storage().read(seeded.storage_key)
+    assert seeded.status == "queued"
+    assert (copy.content_hash, copy.status, copy.filename) == ("0" * 64, "ready", "admin-copy.md")
+
+
+async def test_seed_refuses_an_update_that_would_duplicate_another_document(
+    db_session, policy_dir
+) -> None:
+    await seed(db_session, seed_settings())
+    (policy_dir / "return-policy.md").write_bytes((policy_dir / "refund-policy.md").read_bytes())
+
+    with pytest.raises(SeedError, match="already stored as 'Refund policy'"):
+        await seed(db_session, seed_settings())
 
 
 async def test_seeded_policies_ingest_with_the_fake_embedder(db_session) -> None:

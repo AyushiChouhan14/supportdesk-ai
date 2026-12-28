@@ -1,6 +1,44 @@
 import pytest
+from tests.retrieval_cases import ANSWERABLE, KNOWN_MISSES, PURE_HINGLISH, UNANSWERABLE
 
-from app.services.intent import is_follow_up, is_order_question
+from app.services.intent import is_follow_up, is_missing_item_complaint, is_order_question
+
+MISSING_ITEM_COMPLAINTS = [
+    # Hinglish
+    "kurta nahi aaya",
+    "parcel nahi mila",
+    "jeans abhi tak nahi aayi",
+    "saree ki delivery nahi hui",
+    "packet nhi mila ab tak",
+    "kurti nahi pahunchi abhi tak",
+    # English
+    "The parcel hasn't arrived yet",
+    "I didn't get the jeans",
+    "package not received",
+    "still haven't received the kurta",
+    "delivery not done yet",
+    "order not shipped yet, it's been a week",
+    # Hindi
+    "कुर्ता नहीं आया",
+    "पार्सल अभी तक नहीं मिला",
+    "साड़ी की डिलीवरी नहीं हुई",
+    "जूते नहीं पहुंचे",
+]
+
+# Policy questions that share words with complaints but must stay with the documents.
+POLICY_QUESTIONS = [
+    "What if the parcel doesn't arrive?",
+    "If my kurta doesn't fit, can I exchange it?",
+    "agar kurta fit nahi aaya toh exchange ho sakta hai?",
+    "agar parcel nahi mila toh refund milega?",
+    "अगर पार्सल नहीं आया तो क्या करें?",
+    "innerwear wapas nahi hota kya?",
+    "refund nahi mila, kitne din lagte hain?",
+    "cash on delivery nahi hai kya?",
+    "delivery charge nahi lagta kya?",
+    "क्या इनरवियर वापस नहीं होता?",
+    "Why is innerwear not returnable?",
+]
 
 
 @pytest.mark.parametrize(
@@ -43,6 +81,26 @@ def test_order_questions_are_recognised(text: str) -> None:
 )
 def test_policy_and_off_topic_questions_are_not_order_questions(text: str) -> None:
     assert not is_order_question(text)
+
+
+@pytest.mark.parametrize("text", MISSING_ITEM_COMPLAINTS)
+def test_missing_item_complaints_are_order_questions(text: str) -> None:
+    assert is_missing_item_complaint(text)
+    assert is_order_question(text)
+
+
+@pytest.mark.parametrize("text", POLICY_QUESTIONS)
+def test_policy_questions_with_negations_stay_with_the_documents(text: str) -> None:
+    assert not is_missing_item_complaint(text)
+    if "my" not in text.lower().split():
+        assert not is_order_question(text)
+
+
+def test_the_complaint_rule_never_fires_on_the_retrieval_benchmark() -> None:
+    # Every labelled policy question, answerable or not, in all three languages.
+    questions = [q for q, _ in [*ANSWERABLE, *PURE_HINGLISH, *KNOWN_MISSES]] + list(UNANSWERABLE)
+    assert len(questions) > 50
+    assert [q for q in questions if is_missing_item_complaint(q)] == []
 
 
 @pytest.mark.parametrize(

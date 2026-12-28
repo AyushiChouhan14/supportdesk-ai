@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from app.core.security import hash_password
 from app.core.storage import LocalFileStorage, get_storage
 from app.models import Document, Order, OrderItem, Product, ProductVariant, Tenant, User
 from app.services.documents import Enqueue, enqueue_or_mark_failed
+
+logger = logging.getLogger(__name__)
 
 POLICY_DIR = Path(__file__).parent / "policies"
 # (title, file in POLICY_DIR). Every tenant gets the same demo policies.
@@ -227,6 +230,7 @@ class _Seeder:
         self.password_hash = password_hash
         self.now = now
         self.created = 0
+        self.updated = 0
         self.new_documents: list[Document] = []
 
     def add(self, *rows: object) -> None:
@@ -333,21 +337,31 @@ class _Seeder:
         await self.session.flush()
 
     async def policies(self, tenant: Tenant) -> None:
-        existing = {
-            document.content_hash: document
-            for document in await self.session.scalars(
-                select(Document).where(Document.tenant_id == tenant.id)
+        rows = list(
+            await self.session.scalars(
+                select(Document)
+                .where(Document.tenant_id == tenant.id)
+                .order_by(Document.created_at, Document.id)
             )
-        }
+        )
+        by_hash = {document.content_hash: document for document in rows}
+        by_title: dict[str, Document] = {}
+        for document in rows:
+            by_title.setdefault(document.title, document)  # the oldest one wins
         for title, filename in POLICIES:
             data = (POLICY_DIR / filename).read_bytes()
             content_hash = hashlib.sha256(data).hexdigest()
-            document = existing.get(content_hash)
-            if document is not None:
+            document = by_title.get(title)
+            if document is not None and document.content_hash == content_hash:
                 # The database survived but the uploads folder didn't: restore the file.
                 if not self.storage.exists(document.storage_key):
                     self.storage.save(document.storage_key, data)
                 continue
+            if document is not None:
+                self.update_policy(document, by_hash.get(content_hash), filename, data)
+                continue
+            if content_hash in by_hash:
+                continue  # an admin uploaded the same text under another title
             document_id = uuid.uuid4()
             key = self.storage.key_for(tenant.id, document_id, "md")
             self.storage.save(key, data)
@@ -365,6 +379,28 @@ class _Seeder:
             self.add(document)
             self.new_documents.append(document)
 
+    def update_policy(
+        self, document: Document, same_text: Document | None, filename: str, data: bytes
+    ) -> None:
+        """Replaces the text of a seeded policy in place, keeping its id and storage key.
+
+        The old chunks keep answering questions until ingestion swaps in the new ones.
+        """
+        if same_text is not None:
+            raise SeedError(
+                f"Cannot update '{document.title}': its new text is already stored as "
+                f"'{same_text.title}'. Delete one of the two documents and seed again."
+            )
+        self.storage.save(document.storage_key, data)
+        document.filename = filename
+        document.size_bytes = len(data)
+        document.content_hash = hashlib.sha256(data).hexdigest()
+        document.status = DocumentStatus.QUEUED.value
+        document.error = None
+        document.attempts = 0
+        self.updated += 1
+        self.new_documents.append(document)
+
 
 async def seed(
     session: AsyncSession,
@@ -373,12 +409,13 @@ async def seed(
     storage: LocalFileStorage | None = None,
     enqueue: Enqueue | None = None,
 ) -> bool:
-    """Create or complete the demo tenants. Returns False if nothing was missing.
+    """Create or complete the demo tenants. Returns False if nothing was missing or changed.
 
-    Rows are matched by natural keys (tenant slug, email, SKU, order number, policy content
-    hash), so running it again never duplicates data or changes rows that already exist.
-    New policy documents are queued for ingestion with ``enqueue`` after commit; without
-    it they stay queued.
+    Rows are matched by natural keys (tenant slug, email, SKU, order number, policy title),
+    so running it again never duplicates data. The only rows it changes are policy
+    documents whose file in POLICY_DIR was edited: the text is replaced in place. New and
+    updated policy documents are queued for ingestion with ``enqueue`` after commit;
+    without it they stay queued.
     """
     if settings.app_env == "production":
         raise SeedError("Refusing to seed demo data when APP_ENV=production")
@@ -406,7 +443,9 @@ async def seed(
     if enqueue is not None:
         for document in seeder.new_documents:
             await enqueue_or_mark_failed(session, enqueue, document)
-    return seeder.created > 0
+    if seeder.updated:
+        logger.info("seed updated policy documents", extra={"documents": seeder.updated})
+    return seeder.created > 0 or seeder.updated > 0
 
 
 async def main() -> None:
@@ -415,14 +454,14 @@ async def main() -> None:
 
     try:
         async with SessionLocal() as session:
-            created = await seed(session, get_settings(), enqueue=enqueue_ingestion)
+            changed = await seed(session, get_settings(), enqueue=enqueue_ingestion)
     finally:
         await engine.dispose()
-    if created:
+    if changed:
         names = ", ".join(spec.slug for spec in TENANTS)
         print(
-            f"Seeded demo tenants ({names}): users, catalog, orders and policy documents. "
-            "Run the Celery worker to process the documents."
+            f"Seeded demo tenants ({names}): added anything missing and refreshed edited "
+            "policy documents. Run the Celery worker to process the documents."
         )
     else:
         print("Seed skipped: demo tenants are already complete")

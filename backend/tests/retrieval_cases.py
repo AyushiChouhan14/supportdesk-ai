@@ -9,6 +9,8 @@ where a too-low threshold would let the LLM answer from loosely related text.
 ANSWERABLE = [
     # English
     ("How many days do I have to return an item?", "Return window"),
+    ("Is the delivery date counted as day 0 or day 1 for returns?", "Return window"),
+    ("It was delivered on 1 March, what is the last day to return it?", "Return window"),
     ("Can I return innerwear?", "Items that can't be returned"),
     ("Can I exchange my kurta for a bigger size?", "Exchanges"),
     ("How long does a refund take to reach my bank account?", "How long it takes"),

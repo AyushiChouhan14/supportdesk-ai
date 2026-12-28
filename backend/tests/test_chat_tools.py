@@ -195,6 +195,41 @@ async def test_off_topic_questions_still_never_reach_the_llm(
     assert provider.calls == []
 
 
+@pytest.mark.parametrize(
+    ("question", "language"),
+    [("kurta nahi aaya", Language.HINGLISH), ("parcel nahi mila", Language.HINGLISH),
+     ("The parcel hasn't arrived yet", Language.ENGLISH),
+     ("पार्सल अभी तक नहीं मिला", Language.HINDI)],
+)  # fmt: skip
+async def test_missing_item_complaints_reach_the_tools(
+    client, world: World, provider: ScriptedProvider, embedder, question, language
+) -> None:
+    provider.scripts = [[tool_step(("list_my_orders", {}))], reply_script("TA-10002 is shipped.")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, question)
+    done = events[-1][1]["message"]
+    assert done["evidence"] == "tools" and done["language"] == language.value
+    assert provider.offers[0] == (TOOL_NAMES, "auto")
+    assert embedder.calls == []  # never stopped by the similarity gate
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["refund nahi mila, kitne din lagte hain?",
+     "What if the parcel doesn't arrive, do I get a refund?",
+     "अगर पार्सल नहीं आया तो क्या करें?"],
+)  # fmt: skip
+async def test_policy_questions_with_negations_use_the_documents(
+    client, world: World, provider: ScriptedProvider, embedder, question
+) -> None:
+    provider.scripts = [reply_script("Refunds take 5 to 7 days [1].")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, question)
+    assert events[-1][1]["message"]["evidence"] in ("strong", "weak")
+    assert embedder.calls  # the documents were searched
+    assert all(names == [] for names, _ in provider.offers)  # no tools were offered
+
+
 async def test_declined_order_route_falls_back_to_the_documents(
     client, world: World, provider: ScriptedProvider, db_session
 ) -> None:
@@ -209,6 +244,36 @@ async def test_declined_order_route_falls_back_to_the_documents(
     assert provider.offers == [(TOOL_NAMES, "auto"), ([], None)]
     usage = await db_session.scalar(select(LlmUsage))
     assert usage is not None and usage.attempts == 2  # both calls are counted
+
+
+def tokens_of(events) -> list[str]:
+    return [data["text"] for name, data in events if name == "token"]
+
+
+async def test_split_no_answer_on_both_routes_is_never_streamed(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    provider.scripts = [reply_script("N", "O_ANS", "WER"), reply_script(" NO", "_ANSWER")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(
+        client, world.customer_token, conversation_id, "Can I return my kurta for a refund?"
+    )
+    assert tokens_of(events) == [WEAK_EVIDENCE_REPLY[Language.ENGLISH]]
+    assert provider.offers == [(TOOL_NAMES, "auto"), ([], None)]
+    message = await saved_reply(db_session, events[-1][1]["message"]["id"])
+    assert message.evidence == "weak" and "NO_" not in message.content
+
+
+async def test_split_no_answer_after_a_tool_round_is_never_streamed(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    provider.scripts = [[tool_step(("list_my_orders", {}))], reply_script("NO_", "ANS", "WER")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "where is my order?")
+    assert tokens_of(events) == [WEAK_EVIDENCE_REPLY[Language.ENGLISH]]
+    message = await saved_reply(db_session, events[-1][1]["message"]["id"])
+    assert message.tool_calls[0]["name"] == "list_my_orders"
+    assert "ANSWER" not in message.content
 
 
 # --- Isolation ----------------------------------------------------------------------------

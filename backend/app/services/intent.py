@@ -14,12 +14,33 @@ POSSESSIVES = frozenset("my mera meri mere apna apni apne मेरा मेर
 # Things a customer owns once they've ordered: "my order", "meri kurta", "मेरा पार्सल".
 OWNED_NOUNS = frozenset(
     """
-    order orders parcel package delivery shipment purchase purchases item items product
-    products kurta kurtas shirt shirts tshirt tee tees jeans dress dresses saree sarees
-    sari sandals sneakers shoes mules footwear bra briefs boxers tote bag belt saman samaan
-    saamaan ऑर्डर आर्डर पार्सल सामान
+    order orders parcel package packet delivery shipment purchase purchases item items
+    product products kurta kurti kurtas shirt shirts tshirt tee tees jeans dress dresses
+    saree sarees sari sandals sneakers shoes chappal joote mules footwear bra briefs boxers
+    tote bag belt saman samaan saamaan
+    ऑर्डर आर्डर पार्सल पैकेट सामान डिलीवरी कुर्ता कुर्ती शर्ट जींस ड्रेस साड़ी जूते चप्पल
     """.split()
 )
+
+# "kurta nahi aaya", "parcel not received", "पार्सल नहीं मिला": something that should have
+# arrived and didn't. Apostrophes split words, so "didn't" arrives as "didn" and "t".
+NEGATIONS = frozenset(
+    """
+    nahi nahin nhi nai na not never didn didnt hasn hasnt haven havent wasn wasnt isn isnt
+    doesn doesnt नहीं नही ना
+    """.split()
+)
+ARRIVAL_VERBS = frozenset(
+    """
+    aaya aayi aaye aya ayi aye aai mila mili mile mil pahuncha pahunchi pahunche pahucha
+    pahuchi pohcha pohchi received receive recieved arrived arrive came come got get
+    delivered deliver shipped dispatched done happened hua hui hue
+    आया आई आए आये मिला मिली मिले पहुंचा पहुँचा पहुंची पहुँची पहुंचे पहुँचे हुआ हुई
+    """.split()
+)
+# A question about what would happen ("agar parcel nahi aaya toh?") is about the policy.
+HYPOTHETICALS = frozenset("if agar agr yadi suppose अगर यदि".split())
+COMPLAINT_WINDOW = 6
 
 # Nouns that make "where / when / status" about a specific shipment: "order kahan hai",
 # "when will the parcel come". Not "delivery", which also starts shipping-policy questions.
@@ -58,8 +79,24 @@ def has_order_number(text: str) -> bool:
     return ORDER_NUMBER.search(text) is not None
 
 
+def is_missing_item_complaint(text: str) -> bool:
+    """An item or parcel, a negation and an arrival verb close together, and not phrased
+    as a hypothetical: "kurta nahi aaya", "parcel hasn't arrived", "पार्सल नहीं मिला"."""
+    tokens = words(text)
+    if any(token in HYPOTHETICALS for token in tokens):
+        return False
+    for i, token in enumerate(tokens):
+        if token not in NEGATIONS:
+            continue
+        near = tokens[max(0, i - 3) : i + 4]
+        around = tokens[max(0, i - COMPLAINT_WINDOW) : i + 1 + COMPLAINT_WINDOW]
+        if any(t in ARRIVAL_VERBS for t in near) and any(t in OWNED_NOUNS for t in around):
+            return True
+    return False
+
+
 def is_order_question(text: str) -> bool:
-    if has_order_number(text):
+    if has_order_number(text) or is_missing_item_complaint(text):
         return True
     tokens = words(text)
     for i, token in enumerate(tokens):

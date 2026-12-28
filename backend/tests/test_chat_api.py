@@ -321,6 +321,70 @@ async def test_model_saying_no_answer_becomes_the_weak_evidence_reply(
     assert usage is not None and usage.status == "ok"  # the call still cost tokens
 
 
+NO_ANSWER_STREAMS = [
+    *[pytest.param([NO_ANSWER[:i], NO_ANSWER[i:]], id=f"split-at-{i}")
+      for i in range(1, len(NO_ANSWER))],
+    pytest.param(list(NO_ANSWER), id="one-character-per-chunk"),
+    pytest.param([" \n", "N", "O_", "ANSW", "ER"], id="leading-whitespace"),
+    pytest.param(["NO_ANS", "WER. The sources ", "don't say [1]."], id="trailing-text"),
+    pytest.param(["\n\nNO_ANSWER\n"], id="padded-single-chunk"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("chunks", NO_ANSWER_STREAMS)
+async def test_no_answer_is_never_streamed_however_it_is_split(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider, chunks
+) -> None:
+    provider.scripts = [reply_script(*chunks)]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
+    weak = WEAK_EVIDENCE_REPLY[Language.ENGLISH]
+    # The only text the customer ever receives is the weak-evidence reply, in one piece.
+    assert [data["text"] for name, data in events if name == "token"] == [weak]
+    assert "sources" not in [name for name, _ in events]
+    assert events[-1][1]["message"]["content"] == weak
+    body = await detail(client, world.customer_token, conversation_id)
+    assert not any("NO_" in m["content"] for m in body["messages"])
+
+
+async def test_a_reply_cut_off_inside_no_answer_shows_nothing_of_it(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [reply_script("NO_AN")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
+    texts = [data["text"] for name, data in events if name == "token"]
+    assert texts == [WEAK_EVIDENCE_REPLY[Language.ENGLISH]]
+
+
+async def test_a_failure_inside_no_answer_saves_no_partial_text(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [["NO_AN", LlmRequestError("gone", 400)]]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
+    assert [name for name, _ in events] == ["start", "error"]
+    assert events[-1][1]["message"]["content"] == ""
+
+
+@pytest.mark.parametrize(
+    ("chunks", "first_token"),
+    [(["NO", " returns on ", "innerwear [1]."], "NO returns on "),
+     (["N", "o, innerwear ", "can't be returned [1]."], "No, innerwear "),
+     (["NO_", "WAY", " innerwear comes back [1]."], "NO_WAY")],
+)  # fmt: skip
+async def test_held_back_text_that_is_not_no_answer_is_released_intact(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider, chunks, first_token
+) -> None:
+    provider.scripts = [reply_script(*chunks)]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
+    assert [name for name, _ in events][1] == "sources"
+    tokens = [data["text"] for name, data in events if name == "token"]
+    assert tokens[0] == first_token and "".join(tokens) == "".join(chunks)
+    assert events[-1][1]["message"]["evidence"] == "strong"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [("hi", GREETING_REPLY[Language.ENGLISH]), ("thanks a lot", THANKS_REPLY[Language.ENGLISH]),

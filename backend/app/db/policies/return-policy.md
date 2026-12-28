@@ -4,7 +4,9 @@ This store is a demo. Returns, exchanges and refunds are simulated and no real m
 
 ## Return window
 
-You can return an item within 14 days of delivery. The 14 days start on the delivery date shown on your order. After 14 days, the item can no longer be returned or exchanged.
+You can return an item within 14 days of delivery. Days are counted in India time (IST). The delivery date shown on your order is day 0, the next day is day 1, and day 14 is the last day to ask for a return or exchange, until 11:59 pm IST.
+
+For example, an order delivered on 1 March can be returned or exchanged until 11:59 pm IST on 15 March. From day 15 (16 March in this example), the item can no longer be returned or exchanged. The time of day the parcel arrived doesn't change this.
 
 An order that hasn't been delivered yet can't be returned. If it hasn't shipped, you can ask us to cancel it instead.
 
