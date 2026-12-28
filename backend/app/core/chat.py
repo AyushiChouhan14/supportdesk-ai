@@ -19,6 +19,8 @@ class Evidence(StrEnum):
     WEAK = "weak"
     # Greetings and thanks: nothing to look up.
     NONE = "none"
+    # Answered from the customer's order data through tools, not from documents.
+    TOOLS = "tools"
 
 
 class ConversationStatus(StrEnum):

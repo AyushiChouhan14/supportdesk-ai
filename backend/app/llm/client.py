@@ -21,6 +21,9 @@ from app.llm.providers import (
     MockProvider,
     OpenAICompatibleProvider,
     TextDelta,
+    ToolCalls,
+    ToolChoice,
+    ToolSpec,
     Usage,
 )
 
@@ -38,7 +41,10 @@ class LlmStreamInterruptedError(LlmError):
 
 @dataclass
 class CallStats:
-    """What one reply cost. Filled in while streaming, so it's accurate even if stopped."""
+    """What one reply cost, over every model call it made (one per tool round).
+
+    Filled in while streaming, so it's accurate even if stopped.
+    """
 
     provider: str = ""
     model: str = ""
@@ -46,12 +52,19 @@ class CallStats:
     used_fallback: bool = False
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    usage_reported: bool = False
     first_token_ms: int | None = None
     latency_ms: int = 0
     prompt_chars: int = 0
     completion_chars: int = 0
+    calls: int = 0
+    reported_calls: int = 0
+    round_usage: Usage | None = field(default=None, repr=False)
     _started: float = field(default_factory=time.monotonic, repr=False)
+
+    @property
+    def usage_reported(self) -> bool:
+        """True when the provider reported usage for every completed call."""
+        return self.calls > 0 and self.reported_calls == self.calls
 
     def elapsed_ms(self) -> int:
         return int((time.monotonic() - self._started) * 1000)
@@ -107,10 +120,24 @@ class LlmClient:
             if close is not None:
                 await close()
 
-    async def stream(self, messages: Sequence[ChatMessage], stats: CallStats) -> AsyncIterator[str]:
-        """Yields text. Raises LlmError when every attempt failed before the first token,
-        or LlmStreamInterruptedError when the provider failed part-way through."""
-        stats.prompt_chars = sum(len(m.content) for m in messages)
+    async def stream(
+        self,
+        messages: Sequence[ChatMessage],
+        stats: CallStats,
+        *,
+        tools: Sequence[ToolSpec] | None = None,
+        tool_choice: ToolChoice = "auto",
+    ) -> AsyncIterator[str | ToolCalls]:
+        """Yields text, then the model's tool calls if it made any (only when ``tools``
+        are offered). Raises LlmError when every attempt failed before the first token,
+        or LlmStreamInterruptedError when the provider failed part-way through.
+
+        Usage adds up in ``stats`` across calls, so one CallStats can cover a whole reply.
+        """
+        stats.calls += 1
+        stats.prompt_chars += sum(
+            len(m.content) + sum(len(c.arguments) for c in m.tool_calls) for m in messages
+        )
         deadline = time.monotonic() + self.total_timeout
         providers = [self.primary] + ([self.fallback] if self.fallback else [])
         last_error: LlmError | None = None
@@ -126,11 +153,18 @@ class LlmClient:
                 stats.provider, stats.model = provider.name, provider.model
                 stats.used_fallback = provider is not self.primary
                 emitted = False
-                attempt_stream = self._attempt(provider, messages, stats, deadline)
+                stats.round_usage = None
+                attempt_stream = self._attempt(
+                    provider, messages, stats, deadline, tools, tool_choice
+                )
                 try:
-                    async for text in attempt_stream:
+                    async for item in attempt_stream:
                         emitted = True
-                        yield text
+                        yield item
+                    if stats.round_usage is not None:
+                        stats.prompt_tokens += stats.round_usage.prompt_tokens
+                        stats.completion_tokens += stats.round_usage.completion_tokens
+                        stats.reported_calls += 1
                     return
                 except LlmError as exc:
                     if emitted:
@@ -153,9 +187,12 @@ class LlmClient:
         messages: Sequence[ChatMessage],
         stats: CallStats,
         deadline: float,
-    ) -> AsyncIterator[str]:
+        tools: Sequence[ToolSpec] | None,
+        tool_choice: ToolChoice,
+    ) -> AsyncIterator[str | ToolCalls]:
+        options = {"tools": tools, "tool_choice": tool_choice} if tools else {}
         events = provider.stream(
-            messages, max_tokens=self.max_output_tokens, temperature=self.temperature
+            messages, max_tokens=self.max_output_tokens, temperature=self.temperature, **options
         ).__aiter__()
         got_text = False
         try:
@@ -177,15 +214,20 @@ class LlmClient:
                         else "Timed out waiting for the first token"
                     ) from exc
                 if isinstance(event, Usage):
-                    stats.prompt_tokens = event.prompt_tokens
-                    stats.completion_tokens = event.completion_tokens
-                    stats.usage_reported = True
+                    stats.round_usage = event
                 elif isinstance(event, TextDelta):
                     if not got_text:
                         got_text = True
-                        stats.first_token_ms = stats.elapsed_ms()
+                        if stats.first_token_ms is None:
+                            stats.first_token_ms = stats.elapsed_ms()
                     stats.completion_chars += len(event.text)
                     yield event.text
+                elif isinstance(event, ToolCalls):
+                    got_text = True
+                    stats.completion_chars += sum(
+                        len(c.name) + len(c.arguments) for c in event.calls
+                    )
+                    yield event
         finally:
             # Closes the HTTP stream, so the provider stops generating, even when the
             # customer pressed Stop and this task is being cancelled.

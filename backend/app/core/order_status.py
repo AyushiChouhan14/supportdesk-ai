@@ -1,4 +1,9 @@
+import re
 from enum import StrEnum
+
+# Store prefix and number, like DRP-10003.
+ORDER_NUMBER = re.compile(r"\b[A-Za-z]{2,5}-\d{3,8}\b")
+ORDER_NUMBER_PATTERN = r"^[A-Z]{2,5}-\d{3,8}$"
 
 
 class OrderStatus(StrEnum):

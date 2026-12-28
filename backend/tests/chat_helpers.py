@@ -11,7 +11,16 @@ from tests.documents_helpers import make_document
 from app.core.documents import DocumentStatus
 from app.llm.client import LlmClient
 from app.llm.embeddings import EMBEDDING_DIMENSION
-from app.llm.providers import ChatMessage, StreamEvent, TextDelta, Usage
+from app.llm.providers import (
+    ChatMessage,
+    StreamEvent,
+    TextDelta,
+    ToolCall,
+    ToolCalls,
+    ToolChoice,
+    ToolSpec,
+    Usage,
+)
 from app.models import Chunk, Document, Tenant
 
 KEYWORDS = (
@@ -100,25 +109,35 @@ POLICY_SECTIONS = (
 )
 
 
-# A step in a scripted reply: text to stream, a Usage report, an exception to raise, or
-# a number of seconds to stall for.
-Step = str | Usage | Exception | float
+# A step in a scripted reply: text to stream, a Usage report, tool calls, an exception to
+# raise, or a number of seconds to stall for.
+Step = str | Usage | ToolCalls | Exception | float
 
 
 @dataclass
 class ScriptedProvider:
-    """Plays one script per call, in order. Records the prompts it was given."""
+    """Plays one script per call, in order. Records the prompts and tool offers it got."""
 
     scripts: list[list[Step]]
     name: str = "scripted"
     model: str = "scripted-model"
     calls: list[list[ChatMessage]] = field(default_factory=list)
+    # (tool names offered, tool_choice) for each call; ([], None) when none were offered.
+    offers: list[tuple[list[str], str | None]] = field(default_factory=list)
     closed: int = 0
 
     async def stream(
-        self, messages: Sequence[ChatMessage], *, max_tokens: int, temperature: float
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        max_tokens: int,
+        temperature: float,
+        tools: Sequence[ToolSpec] | None = None,
+        tool_choice: ToolChoice = "auto",
     ) -> AsyncIterator[StreamEvent]:
         self.calls.append(list(messages))
+        names = [tool["function"]["name"] for tool in tools or []]
+        self.offers.append((names, tool_choice if tools else None))
         script = self.scripts[min(len(self.calls), len(self.scripts)) - 1]
         try:
             for step in script:
@@ -126,12 +145,26 @@ class ScriptedProvider:
                     raise step
                 if isinstance(step, float):
                     await anyio.sleep(step)
-                elif isinstance(step, Usage):
+                elif isinstance(step, Usage | ToolCalls):
                     yield step
                 else:
                     yield TextDelta(step)
         finally:
             self.closed += 1
+
+
+def tool_step(*calls: tuple[str, dict | str]) -> ToolCalls:
+    """Tool calls as a script step: (name, arguments as a dict or raw JSON text)."""
+    return ToolCalls(
+        tuple(
+            ToolCall(
+                id=f"call_{uuid.uuid4().hex[:8]}",
+                name=name,
+                arguments=arguments if isinstance(arguments, str) else json.dumps(arguments),
+            )
+            for name, arguments in calls
+        )
+    )
 
 
 SCRIPTED_USAGE = Usage(120, 9)

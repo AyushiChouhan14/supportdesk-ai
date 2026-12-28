@@ -1,4 +1,4 @@
-"""One chat turn: save the question, retrieve, decide on the evidence, stream and save the reply.
+"""One chat turn: save the question, route it (order tools or documents), stream and save the reply.
 
 ``begin_turn`` runs inside the request, so ownership, rate limit and lock problems become
 normal HTTP errors. ``run_turn`` is the streamed part. It uses its own short database
@@ -9,7 +9,9 @@ import logging
 import secrets
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import anyio
@@ -26,17 +28,34 @@ from app.core.errors import (
     ServiceUnavailableError,
     UnprocessableError,
 )
+from app.core.order_status import ORDER_NUMBER
 from app.llm.client import CallStats, LlmClient
 from app.llm.embeddings import Embedder
-from app.llm.prompts import NO_ANSWER, HistoryTurn, PromptSource, build_messages, cited_numbers
-from app.llm.providers import LlmError
+from app.llm.prompts import (
+    NO_ANSWER,
+    HistoryTurn,
+    PromptSource,
+    build_messages,
+    build_tool_messages,
+    cited_numbers,
+)
+from app.llm.providers import ChatMessage, LlmError, ToolCall, ToolCalls, ToolChoice
 from app.models import Conversation, LlmUsage, Message, Tenant, User
 from app.repositories import conversations
 from app.schemas.chat import MessageOut, SourceOut
 from app.services import retrieval
 from app.services.conversations import CONVERSATION_NOT_FOUND, message_out
 from app.services.ingestion import SessionFactory
+from app.services.intent import is_follow_up, is_order_question
 from app.services.language import detect_language, small_talk
+from app.services.order_tools import (
+    MAX_TOOL_CALLS_PER_MESSAGE,
+    TOOL_SPECS,
+    ToolContext,
+    limit_reached,
+    log_tool_call,
+    run_tool,
+)
 from app.services.rate_limit import check_chat_allowed
 from app.services.retrieval import Retrieval, RetrievedChunk
 
@@ -143,12 +162,33 @@ def _title(content: str) -> str:
     return line if len(line) <= TITLE_CHARS else line[: TITLE_CHARS - 1].rstrip() + "…"
 
 
+def _looked_up(records: list[dict[str, Any]] | None) -> tuple[str, ...]:
+    """Orders a reply looked up one by one (not the ones it only listed)."""
+    numbers = []
+    for record in records or []:
+        number = (record.get("arguments") or {}).get("order_number")
+        if record.get("status") == "ok" and isinstance(number, str):
+            if ORDER_NUMBER.fullmatch(number):
+                numbers.append(number)
+    return tuple(numbers)
+
+
 def _history(rows: list[Message]) -> list[HistoryTurn]:
     return [
-        HistoryTurn(row.sender, row.content)
+        HistoryTurn(
+            row.sender,
+            row.content,
+            used_tools=row.evidence == Evidence.TOOLS,
+            looked_up=_looked_up(row.tool_calls),
+        )
         for row in rows
         if row.sender == Sender.CUSTOMER or (row.status == MessageStatus.COMPLETE and row.content)
     ]
+
+
+def _previous_reply_used_tools(history: list[HistoryTurn]) -> bool:
+    previous = next((t for t in reversed(history) if t.sender == Sender.ASSISTANT), None)
+    return previous is not None and previous.used_tools
 
 
 async def begin_turn(
@@ -255,6 +295,7 @@ class _Reply:
     provided: list[RetrievedChunk] = field(default_factory=list)
     found: Retrieval | None = None
     stats: CallStats | None = None
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
     saved: bool = False
 
     def sources(self, *, final: bool) -> list[SourceOut]:
@@ -283,6 +324,7 @@ class _Reply:
                 evidence=self.evidence.value if self.evidence else None,
                 language=turn.language.value,
                 sources=sources or None,
+                tool_calls=self.tool_calls or None,
             )
             session.add(message)
             await session.flush()
@@ -335,6 +377,7 @@ class _Reply:
                 if found and found.best_similarity is not None
                 else None,
                 "text_matches": found.text_matches if found else None,
+                "tool_calls": len(self.tool_calls),
                 "provider": stats.provider if stats else None,
                 "model": stats.model if stats else None,
                 "attempts": stats.attempts if stats else 0,
@@ -358,6 +401,162 @@ class _Reply:
         yield ChatEvent("done", {"message": message.model_dump(mode="json")})
 
 
+@dataclass
+class _Opening:
+    """Holds back the start of a reply until it can't be NO_ANSWER."""
+
+    pending: str = ""
+    started: bool = False
+    declined: bool = False
+
+    def feed(self, text: str) -> str | None:
+        """Text to show now, or None while it's held back (or once declined)."""
+        if self.started:
+            return text
+        self.pending += text
+        head = self.pending.lstrip()
+        if len(head) < len(NO_ANSWER) and NO_ANSWER.startswith(head):
+            return None
+        if head.startswith(NO_ANSWER):
+            self.declined = True
+            return None
+        self.started = True
+        return head
+
+
+async def _close(stream: AsyncIterator[Any]) -> None:
+    close = getattr(stream, "aclose", None)
+    if close is not None:
+        with anyio.CancelScope(shield=True):
+            await close()
+
+
+async def _answer_from_documents(
+    reply: _Reply, found: Retrieval, llm: LlmClient
+) -> AsyncIterator[ChatEvent]:
+    """Answers from the retrieved chunks. Leaves ``reply.evidence`` unset if the model
+    found no answer in them (it replied NO_ANSWER or nothing)."""
+    turn = reply.turn
+    sources = [
+        PromptSource(number=n, title=c.title, heading=c.heading, content=c.content)
+        for n, c in enumerate(found.chunks, start=1)
+    ]
+    messages = build_messages(
+        store_name=turn.store_name,
+        language=turn.language,
+        sources=sources,
+        history=turn.history,
+        question=turn.question,
+    )
+    reply.stats = reply.stats or CallStats()
+    stream = llm.stream(messages, reply.stats)
+    opening = _Opening()
+    try:
+        async for text in stream:
+            if not isinstance(text, str):
+                continue
+            first = not opening.started
+            shown = opening.feed(text)
+            if opening.declined:
+                break
+            if shown is None:
+                continue
+            if first:
+                reply.evidence = Evidence.STRONG
+                reply.provided = found.chunks
+                yield ChatEvent(
+                    "sources",
+                    {
+                        "evidence": Evidence.STRONG.value,
+                        "sources": [s.model_dump(mode="json") for s in reply.sources(final=False)],
+                    },
+                )
+            reply.text += shown
+            yield ChatEvent("token", {"text": shown})
+    finally:
+        await _close(stream)
+
+
+async def _answer_with_tools(
+    reply: _Reply, llm: LlmClient, session_factory: SessionFactory
+) -> AsyncIterator[ChatEvent]:
+    """Answers from the customer's orders through tools, at most
+    MAX_TOOL_CALLS_PER_MESSAGE calls per message. Leaves ``reply.evidence`` unset if the
+    model said the message isn't about the customer's orders (NO_ANSWER)."""
+    turn = reply.turn
+    context = ToolContext(
+        tenant_id=turn.tenant_id,
+        customer_id=turn.customer_id,
+        conversation_id=turn.conversation_id,
+        now=datetime.now(UTC),
+    )
+    messages = build_tool_messages(
+        store_name=turn.store_name,
+        language=turn.language,
+        history=turn.history,
+        question=turn.question,
+    )
+    reply.stats = reply.stats or CallStats()
+    opening = _Opening()
+    requested = executed = 0
+    # Every round but the last runs at least one tool, so this bounds the model calls.
+    for _ in range(MAX_TOOL_CALLS_PER_MESSAGE + 1):
+        choice: ToolChoice = "auto" if executed < MAX_TOOL_CALLS_PER_MESSAGE else "none"
+        stream = llm.stream(messages, reply.stats, tools=TOOL_SPECS, tool_choice=choice)
+        calls: tuple[ToolCall, ...] = ()
+        round_text = ""
+        shown_this_round = False
+        if not opening.started:
+            opening.pending = ""
+        try:
+            async for item in stream:
+                if isinstance(item, ToolCalls):
+                    calls = item.calls
+                    continue
+                round_text += item
+                shown = opening.feed(item)
+                if opening.declined:
+                    break
+                if shown is None:
+                    continue
+                if reply.text and not shown_this_round and not reply.text[-1].isspace():
+                    shown = " " + shown.lstrip()
+                shown_this_round = True
+                reply.evidence = Evidence.TOOLS
+                reply.text += shown
+                yield ChatEvent("token", {"text": shown})
+        finally:
+            await _close(stream)
+        if opening.declined or not calls:
+            return
+
+        results: list[ChatMessage] = []
+        for call in calls:
+            requested += 1
+            if executed >= MAX_TOOL_CALLS_PER_MESSAGE:
+                outcome = limit_reached(call)
+                log_tool_call(context, outcome, requested, 0)
+            else:
+                executed += 1
+                outcome = await run_tool(call, context, session_factory, call_number=requested)
+            reply.tool_calls.append(outcome.record())
+            results.append(ChatMessage("tool", outcome.content(), tool_call_id=call.id))
+        if choice == "none":
+            return  # asked to stop calling tools and didn't; whatever it wrote stands
+        messages.append(ChatMessage("assistant", round_text, tool_calls=calls))
+        messages.extend(results)
+
+
+@asynccontextmanager
+async def _closing(events: AsyncIterator[ChatEvent]) -> AsyncIterator[AsyncIterator[ChatEvent]]:
+    """Closes a nested answer stream (and the model stream inside it) as soon as the
+    customer stops, instead of whenever it's garbage collected."""
+    try:
+        yield events
+    finally:
+        await _close(events)
+
+
 async def run_turn(
     turn: Turn,
     *,
@@ -366,6 +565,13 @@ async def run_turn(
     llm: LlmClient,
 ) -> AsyncIterator[ChatEvent]:
     """Streams ``start``, then ``sources`` and ``token`` events, then ``done`` or ``error``.
+
+    Routing, decided in code: greetings get a fixed reply. Questions about the customer's
+    own orders, and follow-ups to an order reply ("and this one?", "kab tak aayega?"), go
+    to the order tools without the evidence check; if the model says it isn't an order
+    question, they fall through to the documents. Everything else needs strong evidence
+    from the documents, except that after an order reply a weak match is tried with the
+    tools before giving up.
 
     If the customer stops the reply (the connection closes), the partial reply is saved as
     stopped. The reply lock is always released.
@@ -386,61 +592,34 @@ async def run_turn(
                 yield event
             return
 
+        after_order_reply = _previous_reply_used_tools(turn.history)
+        tools_first = is_order_question(turn.question) or (
+            after_order_reply and is_follow_up(turn.question)
+        )
+        if tools_first:
+            async with _closing(_answer_with_tools(reply, llm, session_factory)) as events:
+                async for event in events:
+                    yield event
+            if reply.evidence is Evidence.TOOLS:
+                message = await reply.save(MessageStatus.COMPLETE)
+                yield ChatEvent("done", {"message": message.model_dump(mode="json")})
+                return
+
         embedder = await anyio.to_thread.run_sync(embedder_factory)
         async with session_factory() as session:
             found = await retrieval.retrieve(session, embedder, turn.tenant_id, turn.question)
         reply.found = found
-        if found.evidence is Evidence.WEAK:
-            async for event in reply.fixed(WEAK_EVIDENCE_REPLY, Evidence.WEAK):
-                yield event
-            return
+        if found.evidence is Evidence.STRONG:
+            async with _closing(_answer_from_documents(reply, found, llm)) as events:
+                async for event in events:
+                    yield event
+        elif after_order_reply and not tools_first:
+            async with _closing(_answer_with_tools(reply, llm, session_factory)) as events:
+                async for event in events:
+                    yield event
 
-        sources = [
-            PromptSource(number=n, title=c.title, heading=c.heading, content=c.content)
-            for n, c in enumerate(found.chunks, start=1)
-        ]
-        messages = build_messages(
-            store_name=turn.store_name,
-            language=turn.language,
-            sources=sources,
-            history=turn.history,
-            question=turn.question,
-        )
-        reply.stats = CallStats()
-        stream = llm.stream(messages, reply.stats)
-        pending = ""
-        answered = False
-        try:
-            async for text in stream:
-                if answered:
-                    reply.text += text
-                    yield ChatEvent("token", {"text": text})
-                    continue
-                # Hold back the start of the reply until it can't be NO_ANSWER.
-                pending += text
-                head = pending.lstrip()
-                if len(head) < len(NO_ANSWER) and NO_ANSWER.startswith(head):
-                    continue
-                if head.startswith(NO_ANSWER):
-                    break
-                answered = True
-                reply.evidence = Evidence.STRONG
-                reply.provided = found.chunks
-                yield ChatEvent(
-                    "sources",
-                    {
-                        "evidence": Evidence.STRONG.value,
-                        "sources": [s.model_dump(mode="json") for s in reply.sources(final=False)],
-                    },
-                )
-                reply.text = head
-                yield ChatEvent("token", {"text": head})
-        finally:
-            with anyio.CancelScope(shield=True):
-                await stream.aclose()
-
-        if not answered:
-            # The model found no answer in the sources, or wrote nothing.
+        if reply.evidence is None:
+            # Weak evidence, or the model found no answer in what it was given.
             async for event in reply.fixed(WEAK_EVIDENCE_REPLY, Evidence.WEAK):
                 yield event
             return

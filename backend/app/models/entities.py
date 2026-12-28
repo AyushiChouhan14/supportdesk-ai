@@ -384,7 +384,7 @@ class Message(Base):
         ),
         CheckConstraint(
             "sender = 'assistant' OR (status = 'complete' AND evidence IS NULL "
-            "AND sources IS NULL)",
+            "AND sources IS NULL AND tool_calls IS NULL)",
             name="ck_messages_customer_fields",
         ),
         Index(
@@ -411,6 +411,8 @@ class Message(Base):
     evidence: Mapped[str | None] = mapped_column(String(16), nullable=True)
     language: Mapped[str | None] = mapped_column(String(16), nullable=True)
     sources: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    # Tool calls made for this reply: name, outcome and validated arguments, not results.
+    tool_calls: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     # clock_timestamp, not now(): two messages written in one transaction must still sort.
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()

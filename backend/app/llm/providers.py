@@ -6,9 +6,9 @@ Providers only stream; retries, fallback and overall timeouts live in app.llm.cl
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import anyio
 import httpx
@@ -17,9 +17,19 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    # Raw JSON text written by the model: untrusted until validated.
+    arguments: str
+
+
+@dataclass(frozen=True)
 class ChatMessage:
-    role: Literal["system", "user", "assistant"]
+    role: Literal["system", "user", "assistant", "tool"]
     content: str
+    tool_calls: tuple[ToolCall, ...] = ()
+    tool_call_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -33,7 +43,16 @@ class Usage:
     completion_tokens: int
 
 
-StreamEvent = TextDelta | Usage
+@dataclass(frozen=True)
+class ToolCalls:
+    """The tool calls the model asked for, sent once its turn is complete."""
+
+    calls: tuple[ToolCall, ...]
+
+
+StreamEvent = TextDelta | Usage | ToolCalls
+ToolChoice = Literal["auto", "none"]
+ToolSpec = Mapping[str, Any]
 
 
 class LlmError(Exception):
@@ -61,7 +80,13 @@ class ChatProvider(Protocol):
     model: str
 
     def stream(
-        self, messages: Sequence[ChatMessage], *, max_tokens: int, temperature: float
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        max_tokens: int,
+        temperature: float,
+        tools: Sequence[ToolSpec] | None = None,
+        tool_choice: ToolChoice = "auto",
     ) -> AsyncIterator[StreamEvent]: ...
 
 
@@ -103,16 +128,26 @@ class OpenAICompatibleProvider:
         await self._client.aclose()
 
     async def stream(
-        self, messages: Sequence[ChatMessage], *, max_tokens: int, temperature: float
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        max_tokens: int,
+        temperature: float,
+        tools: Sequence[ToolSpec] | None = None,
+        tool_choice: ToolChoice = "auto",
     ) -> AsyncIterator[StreamEvent]:
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "messages": [_wire_message(m) for m in messages],
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
+        if tools:
+            payload["tools"] = list(tools)
+            payload["tool_choice"] = tool_choice
+        calls = _ToolCallBuffer()
         try:
             async with self._client.stream("POST", "/chat/completions", json=payload) as response:
                 if response.status_code >= 400:
@@ -124,15 +159,69 @@ class OpenAICompatibleProvider:
                     data = line[5:].strip()
                     if data == "[DONE]":
                         break
-                    for event in _parse_chunk(data):
+                    for event in _parse_chunk(data, calls):
                         yield event
         except httpx.TimeoutException as exc:
             raise LlmTimeoutError("Provider timed out") from exc
         except httpx.TransportError as exc:
             raise LlmError(f"Could not reach the provider ({type(exc).__name__})") from exc
+        if calls.parts:
+            yield ToolCalls(calls.finish())
 
 
-def _parse_chunk(data: str) -> list[StreamEvent]:
+def _wire_message(message: ChatMessage) -> dict[str, Any]:
+    wire: dict[str, Any] = {"role": message.role, "content": message.content}
+    if message.tool_calls:
+        wire["content"] = message.content or None
+        wire["tool_calls"] = [
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {"name": call.name, "arguments": call.arguments},
+            }
+            for call in message.tool_calls
+        ]
+    if message.tool_call_id is not None:
+        wire["tool_call_id"] = message.tool_call_id
+    return wire
+
+
+class _ToolCallBuffer:
+    """Tool calls arrive in pieces keyed by index: id and name first, then the arguments."""
+
+    MAX_CALLS = 16
+    MAX_ARGUMENT_CHARS = 8000
+
+    def __init__(self) -> None:
+        self.parts: dict[int, dict[str, str]] = {}
+
+    def add(self, delta: object) -> None:
+        if not isinstance(delta, dict):
+            raise LlmError("Provider sent a malformed tool call")
+        index = delta.get("index", 0)
+        if not isinstance(index, int) or not 0 <= index < self.MAX_CALLS:
+            raise LlmError("Provider sent too many tool calls")
+        part = self.parts.setdefault(index, {"id": "", "name": "", "arguments": ""})
+        function = delta.get("function") or {}
+        if isinstance(delta.get("id"), str):
+            part["id"] = delta["id"]
+        if isinstance(function.get("name"), str):
+            part["name"] += function["name"]
+        if isinstance(function.get("arguments"), str):
+            part["arguments"] += function["arguments"]
+        if len(part["arguments"]) > self.MAX_ARGUMENT_CHARS:
+            raise LlmError("Provider sent oversized tool arguments")
+
+    def finish(self) -> tuple[ToolCall, ...]:
+        return tuple(
+            ToolCall(
+                id=part["id"] or f"call_{index}", name=part["name"], arguments=part["arguments"]
+            )
+            for index, part in sorted(self.parts.items())
+        )
+
+
+def _parse_chunk(data: str, calls: _ToolCallBuffer) -> list[StreamEvent]:
     try:
         chunk = json.loads(data)
     except ValueError as exc:
@@ -143,9 +232,12 @@ def _parse_chunk(data: str) -> list[StreamEvent]:
         raise LlmError("Provider reported an error mid-stream")
     events: list[StreamEvent] = []
     for choice in chunk.get("choices") or []:
-        content = (choice.get("delta") or {}).get("content")
+        delta = choice.get("delta") or {}
+        content = delta.get("content")
         if isinstance(content, str) and content:
             events.append(TextDelta(content))
+        for call_delta in delta.get("tool_calls") or []:
+            calls.add(call_delta)
     usage = chunk.get("usage")
     if isinstance(usage, dict):
         events.append(
@@ -168,12 +260,65 @@ _MOCK_LEADS = {
 }
 
 
+_ORDER_NUMBER = re.compile(r"\b[A-Za-z]{2,5}-\d{3,8}\b")
+_RECENT_LOOKUPS = re.compile(r"<recent_lookups>(.*?)</recent_lookups>", re.DOTALL)
+_CUSTOMER_MESSAGE = re.compile(r"<customer_message>\n?(.*?)\n?</customer_message>", re.DOTALL)
+_RETURN_WORDS = re.compile(r"return|exchange|wapas|wapis|vapas|badal|लौटा|वापस|बदल", re.I)
+
+
+def _mock_tool_call(messages: Sequence[ChatMessage]) -> ToolCall:
+    """Picks one tool from the latest question: eligibility or status for a known order
+    (named in the question or looked up earlier), otherwise the order list."""
+    prompt = messages[-1].content
+    asked = _CUSTOMER_MESSAGE.findall(prompt)
+    question = asked[-1] if asked else prompt
+    named = _ORDER_NUMBER.findall(question)
+    lookups = _RECENT_LOOKUPS.search(prompt)
+    earlier = _ORDER_NUMBER.findall(lookups.group(1)) if lookups else []
+    order_number = (named or earlier[-1:] or [None])[0]
+    if order_number and _RETURN_WORDS.search(question):
+        name, arguments = "check_return_eligibility", {"order_number": order_number.upper()}
+    elif order_number:
+        name, arguments = "get_order_status", {"order_number": order_number.upper()}
+    else:
+        name, arguments = "list_my_orders", {}
+    return ToolCall(id="mock_call_1", name=name, arguments=json.dumps(arguments))
+
+
+def _mock_tool_summary(results: Sequence[str]) -> str:
+    """One plain sentence per tool result, so offline runs show what the tools found."""
+    sentences: list[str] = []
+    for raw in results:
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            continue
+        if "orders" in result:
+            orders = result["orders"][:3]
+            listed = ", ".join(f"{o['order_number']} ({o['status']})" for o in orders)
+            sentences.append(f"Your recent orders: {listed}." if orders else "You have no orders.")
+        elif "order" in result:
+            order = result["order"]
+            sentences.append(f"Order {order['order_number']} is {order['status_label']}.")
+        elif "results" in result:
+            for item in result["results"]:
+                verdict = "can be" if item["eligible"] else "can't be"
+                sentences.append(
+                    f"Item {item['item_number']} ({item['name']}) {verdict} "
+                    f"{result['request']}ed: {item['explanation']}"
+                )
+        elif "error" in result:
+            sentences.append(result.get("detail") or "I couldn't look that up.")
+    return " ".join(sentences) or "I couldn't look that up."
+
+
 class MockProvider:
     """Deterministic stand-in for local runs and tests; refused in production.
 
     It doesn't understand the question. It quotes the first sentences of the first source
     in the prompt and cites it, or replies NO_ANSWER when there are no sources, so the
     whole chat flow (streaming, citations, weak evidence) works without an API key.
+    With tools it calls one tool chosen by keywords, then summarises the result.
     """
 
     name = "mock"
@@ -183,7 +328,13 @@ class MockProvider:
         self.token_delay_seconds = token_delay_seconds
 
     async def stream(
-        self, messages: Sequence[ChatMessage], *, max_tokens: int, temperature: float
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        max_tokens: int,
+        temperature: float,
+        tools: Sequence[ToolSpec] | None = None,
+        tool_choice: ToolChoice = "auto",
     ) -> AsyncIterator[StreamEvent]:
         from app.llm.prompts import NO_ANSWER, unescape
 
@@ -191,7 +342,16 @@ class MockProvider:
         prompt = messages[-1].content if messages else ""
         language = _LANGUAGE.search(system)
         sources = _SOURCE.findall(prompt)
-        if sources:
+        asked_at = max((i for i, m in enumerate(messages) if m.role == "user"), default=-1)
+        tool_results = [m.content for m in messages[asked_at + 1 :] if m.role == "tool"]
+        if tools and tool_choice == "auto" and not tool_results:
+            prompt_tokens = sum(len(m.content) for m in messages) // 4
+            yield Usage(prompt_tokens=prompt_tokens, completion_tokens=8)
+            yield ToolCalls((_mock_tool_call(messages),))
+            return
+        if tools:
+            reply = _mock_tool_summary(tool_results)
+        elif sources:
             number, body = sources[0]
             body = unescape(body)
             # Drop the "Policy > Section" line the chunker puts first.
