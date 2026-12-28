@@ -1,11 +1,11 @@
 {
-  "created_at": "2026-12-28T08:32:48+00:00",
+  "created_at": "2026-12-28T08:57:28+00:00",
   "dataset_hash": "05680e8b4b032d00",
   "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
   "code": {
-    "commit": "e96c2abf75182c2dc06a4fbf4b54b19e1e4620b3",
-    "dirty": true,
-    "fingerprint": "faaf02cb9131"
+    "commit": "8f464c670915d9e042130c319a5b0ceaee60f4db",
+    "dirty": false,
+    "fingerprint": null
   },
   "strategies": {
     "headings": {
@@ -34,7 +34,7 @@
           "kind": "document",
           "gate": "strong",
           "best_similarity": 0.4956,
-          "hit_rank": null
+          "hit_rank": 6
         },
         {
           "id": "en-04",
@@ -50,7 +50,7 @@
           "kind": "document",
           "gate": "strong",
           "best_similarity": 0.7272,
-          "hit_rank": 2
+          "hit_rank": 1
         },
         {
           "id": "en-06",
@@ -282,7 +282,7 @@
           "kind": "document",
           "gate": "strong",
           "best_similarity": 0.6543,
-          "hit_rank": 1
+          "hit_rank": 3
         },
         {
           "id": "hg-07",
@@ -314,7 +314,7 @@
           "kind": "document",
           "gate": "weak",
           "best_similarity": 0.3574,
-          "hit_rank": 2
+          "hit_rank": 3
         },
         {
           "id": "hg-11",
@@ -376,7 +376,7 @@
           "kind": "document",
           "gate": "strong",
           "best_similarity": 0.4808,
-          "hit_rank": 5
+          "hit_rank": 4
         },
         {
           "id": "en-04",
@@ -416,7 +416,7 @@
           "kind": "document",
           "gate": "strong",
           "best_similarity": 0.6811,
-          "hit_rank": 2
+          "hit_rank": 3
         },
         {
           "id": "en-09",

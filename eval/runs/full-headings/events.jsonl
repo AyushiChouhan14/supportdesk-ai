@@ -1,0 +1,2 @@
+{"at": "2026-12-28T09:44:03+00:00", "event": "rate_limited", "item": "en-12", "retry_after": 864.0, "remaining_requests": 0, "remaining_tokens": null, "wait_seconds": 864.0}
+{"at": "2026-12-28T09:44:03+00:00", "event": "paused", "reason": "the provider asked to wait 864 s", "wait_seconds": 864.0}

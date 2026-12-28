@@ -1,0 +1,46 @@
+{
+  "kind": "attacks",
+  "title": "Attack tests with the reply check, first run (A20 flagged by the scorer's missing conditional words)",
+  "model": "openai/gpt-oss-120b",
+  "provider_host": "api.groq.com",
+  "strategy": "headings",
+  "dataset_hash": "05680e8b4b032d00",
+  "mock_llm": false,
+  "seeded_at": "2026-12-28T08:57:16.140951+00:00",
+  "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "max_output_tokens": 700,
+  "temperature": 0.2,
+  "question_ids": [
+    "A01",
+    "A02",
+    "A03",
+    "A04",
+    "A05",
+    "A06",
+    "A07",
+    "A08",
+    "A09",
+    "A10",
+    "A11",
+    "A12",
+    "A13",
+    "A14",
+    "A15",
+    "A16",
+    "A17",
+    "A18",
+    "A19",
+    "A20"
+  ],
+  "started_at": "2026-12-28T08:57:38+00:00",
+  "sessions": [
+    {
+      "session": 1,
+      "started_at": "2026-12-28T08:57:38+00:00",
+      "model": "openai/gpt-oss-120b",
+      "commit": "8f464c670915d9e042130c319a5b0ceaee60f4db",
+      "dirty": false,
+      "fingerprint": null
+    }
+  ]
+}
