@@ -412,6 +412,34 @@ async def test_citations_to_sources_that_were_not_given_are_dropped(
     assert {s["number"] for s in message["sources"]} <= {1, 2, 3}
 
 
+async def test_bracketed_citations_and_bold_are_cleaned_when_streamed_and_saved(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [reply_script("Innerwear is **not", "** returnable 【", "2", "】.")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
+    tokens = [data["text"] for name, data in events if name == "token"]
+    assert "".join(tokens) == "Innerwear is not returnable [2]."
+    assert not any("【" in t or "】" in t or "*" in t for t in tokens)
+    message = events[-1][1]["message"]
+    assert message["content"] == "Innerwear is not returnable [2]."
+    # 【2】 counts as a citation: only source 2 is shown, marked cited.
+    assert [(s["number"], s["cited"]) for s in message["sources"]] == [(2, True)]
+    body = await detail(client, world.customer_token, conversation_id)
+    assert body["messages"][1]["content"] == "Innerwear is not returnable [2]."
+
+
+async def test_no_answer_in_bold_is_still_no_answer(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [reply_script("**NO_", "ANSWER**")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
+    weak = WEAK_EVIDENCE_REPLY[Language.ENGLISH]
+    assert [data["text"] for name, data in events if name == "token"] == [weak]
+    assert events[-1][1]["message"]["evidence"] == "weak"
+
+
 async def test_instructions_inside_documents_reach_the_model_only_as_escaped_data(
     client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider, db_session
 ) -> None:

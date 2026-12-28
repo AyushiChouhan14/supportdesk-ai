@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import anyio
 
 from app.core.config import Settings
+from app.llm.formatting import TextCleaner
 from app.llm.providers import (
     ChatMessage,
     ChatProvider,
@@ -128,9 +129,10 @@ class LlmClient:
         tools: Sequence[ToolSpec] | None = None,
         tool_choice: ToolChoice = "auto",
     ) -> AsyncIterator[str | ToolCalls]:
-        """Yields text, then the model's tool calls if it made any (only when ``tools``
-        are offered). Raises LlmError when every attempt failed before the first token,
-        or LlmStreamInterruptedError when the provider failed part-way through.
+        """Yields text, with citations and bold tidied by ``clean_text``, then the model's
+        tool calls if it made any (only when ``tools`` are offered). Raises LlmError when
+        every attempt failed before the first token, or LlmStreamInterruptedError when the
+        provider failed part-way through.
 
         Usage adds up in ``stats`` across calls, so one CallStats can cover a whole reply.
         """
@@ -195,6 +197,7 @@ class LlmClient:
             messages, max_tokens=self.max_output_tokens, temperature=self.temperature, **options
         ).__aiter__()
         got_text = False
+        cleaner = TextCleaner()
         try:
             while True:
                 limit = self.idle_timeout if got_text else self.first_token_timeout
@@ -206,6 +209,8 @@ class LlmClient:
                     with anyio.fail_after(limit):
                         event = await events.__anext__()
                 except StopAsyncIteration:
+                    if rest := cleaner.flush():
+                        yield rest
                     return
                 except TimeoutError as exc:
                     raise LlmTimeoutError(
@@ -221,12 +226,15 @@ class LlmClient:
                         if stats.first_token_ms is None:
                             stats.first_token_ms = stats.elapsed_ms()
                     stats.completion_chars += len(event.text)
-                    yield event.text
+                    if text := cleaner.feed(event.text):
+                        yield text
                 elif isinstance(event, ToolCalls):
                     got_text = True
                     stats.completion_chars += sum(
                         len(c.name) + len(c.arguments) for c in event.calls
                     )
+                    if rest := cleaner.flush():
+                        yield rest
                     yield event
         finally:
             # Closes the HTTP stream, so the provider stops generating, even when the

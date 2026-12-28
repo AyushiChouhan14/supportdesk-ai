@@ -245,6 +245,30 @@ async def test_no_retry_after_text_was_streamed() -> None:
     assert received == ["Partial "] and len(primary.calls) == 1
 
 
+async def test_citations_and_bold_are_cleaned_across_chunks() -> None:
+    primary = ScriptedProvider([reply_script("Returns are **fr", "ee**【", "1", "】.")])
+    client, _ = make_llm(primary)
+    received = [piece async for piece in client.stream(MESSAGES, CallStats())]
+    assert "".join(received) == "Returns are free[1]."
+    assert not any("【" in p or "*" in p for p in received)
+
+
+async def test_held_back_text_comes_before_the_tool_calls() -> None:
+    calls = ToolCalls((ToolCall("c1", "t", "{}"),))
+    primary = ScriptedProvider([["Checking 【", calls]])
+    client, _ = make_llm(primary)
+    received = [item async for item in client.stream(MESSAGES, CallStats(), tools=[TOOL])]
+    assert received == ["Checking ", "【", calls]
+
+
+async def test_a_held_back_marker_is_dropped_when_the_attempt_is_retried() -> None:
+    # Nothing reached the customer, so the retry starts clean.
+    primary = ScriptedProvider([["【", LlmError("busy", 503)], reply_script("ok [1]")])
+    client, _ = make_llm(primary)
+    text, stats = await collect(client)
+    assert text == "ok [1]" and stats.attempts == 2
+
+
 async def test_first_token_timeout_then_retry() -> None:
     primary = ScriptedProvider([[5.0, "too late"], reply_script("fast")])
     client, _ = make_llm(primary, first_token_timeout=0.05)

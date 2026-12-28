@@ -108,21 +108,31 @@ export const chatEventSchema = z.discriminatedUnion("event", [
 ])
 export type ChatEvent = z.infer<typeof chatEventSchema>
 
-/** Splits a reply into text and citation markers such as [1] or [2][3]. */
+const CITATION = /\[(\d{1,2})\]|【\s{0,2}(\d{1,2})\s{0,2}】/g
+const BOLD = /\*{2,}/g
+
+/**
+ * Splits a reply into text and citation markers such as [1] or [2][3]. The server
+ * already turns 【1】 into [1] and removes markdown bold; replies saved before it did
+ * are tidied the same way here.
+ */
 export function splitCitations(
   text: string
 ): ({ kind: "text"; text: string } | { kind: "cite"; number: number })[] {
   const parts: (
     { kind: "text"; text: string } | { kind: "cite"; number: number }
   )[] = []
+  const pushText = (value: string) => {
+    const plain = value.replace(BOLD, "")
+    if (plain) parts.push({ kind: "text", text: plain })
+  }
   let last = 0
-  for (const match of text.matchAll(/\[(\d{1,2})\]/g)) {
+  for (const match of text.matchAll(CITATION)) {
     const index = match.index ?? 0
-    if (index > last)
-      parts.push({ kind: "text", text: text.slice(last, index) })
-    parts.push({ kind: "cite", number: Number(match[1]) })
+    if (index > last) pushText(text.slice(last, index))
+    parts.push({ kind: "cite", number: Number(match[1] ?? match[2]) })
     last = index + match[0].length
   }
-  if (last < text.length) parts.push({ kind: "text", text: text.slice(last) })
+  if (last < text.length) pushText(text.slice(last))
   return parts
 }

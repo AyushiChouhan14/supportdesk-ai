@@ -637,6 +637,53 @@ test.describe("chat thread", () => {
     await expect(page.getByRole("button", { name: "Send" })).toBeDisabled()
   })
 
+  test("older replies with 【n】 citations and bold show clean, clickable sources", async ({
+    page,
+  }) => {
+    const legacy = {
+      ...ANSWER,
+      content:
+        "**Innerwear** can't be returned【1】. Other items can be returned within **14 days**【 2 】.",
+    }
+    const state = await mockThread(page)
+    await page.route(SEND, async (route) => {
+      state.thread = { ...conversation(), messages: [QUESTION, legacy] }
+      return fulfillStream(
+        route,
+        sse([
+          ["start", { conversation_id: "c-1", user_message: QUESTION }],
+          ["sources", { evidence: "strong", sources: SOURCES }],
+          ["token", { text: "**Innerwear** can't be returned【" }],
+          ["token", { text: "1】. Other items can be returned within **14 " }],
+          ["token", { text: "days*" }],
+          ["token", { text: "*【 2 】." }],
+          ["done", { message: legacy }],
+        ])
+      )
+    })
+    await page.goto("/support/c-1")
+    await messageBox(page).fill(QUESTION.content)
+    await messageBox(page).press("Enter")
+
+    const reply = page.getByTestId("assistant-message")
+    await expect(reply).toHaveAttribute("data-status", "complete")
+    await expect(reply).toContainText("Innerwear can't be returned")
+    await expect(reply).toContainText("within 14 days")
+    await expect(reply).not.toContainText("*")
+    await expect(reply).not.toContainText("【")
+    await reply
+      .getByRole("button", {
+        name: "Source 2: Return and exchange policy › Return window",
+      })
+      .click()
+    await expect(
+      reply.getByRole("list", { name: "Sources" }).getByTestId("source").nth(1)
+    ).toBeFocused()
+    await expect(
+      reply.getByRole("button", { name: /^Source 1:/ })
+    ).toBeVisible()
+  })
+
   test("replies are plain text, never HTML", async ({ page }) => {
     await mockThread(page, {
       ...conversation(),
