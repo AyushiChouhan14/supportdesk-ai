@@ -240,7 +240,8 @@ async def test_policy_questions_with_negations_use_the_documents(
 async def test_declined_order_route_falls_back_to_the_documents(
     client, world: World, provider: ScriptedProvider, db_session
 ) -> None:
-    provider.scripts = [reply_script("NO_ANSWER"), reply_script("Returns take 14 days [1].")]
+    # Source 1 is the refunds section; the return window is source 2.
+    provider.scripts = [reply_script("NO_ANSWER"), reply_script("Returns take 14 days [2].")]
     conversation_id = await new_conversation(client, world.customer_token)
     events = await send(
         client, world.customer_token, conversation_id, "Can I return my kurta for a refund?"
@@ -266,8 +267,12 @@ async def test_a_documents_answer_guessing_when_an_order_arrives_says_it_is_unkn
         ),
     ]
     conversation_id = await new_conversation(client, world.customer_token)
+    # "delivery" ranks the return window section first, so it is source 1.
     events = await send(
-        client, world.customer_token, conversation_id, "When will TA-10002 arrive for a return?"
+        client,
+        world.customer_token,
+        conversation_id,
+        "When will TA-10002 arrive? I may return it after delivery.",
     )
     done = events[-1][1]["message"]
     unavailable = (
@@ -286,14 +291,14 @@ async def test_a_refund_timeline_in_a_documents_answer_about_an_order_is_kept(
 ) -> None:
     provider.scripts = [
         reply_script("NO_ANSWER"),
-        reply_script("Refunds take 5 to 7 days [3], and will reach you within 7 days."),
+        reply_script("Refunds take 5 to 7 days [1], and will reach you within 7 days."),
     ]
     conversation_id = await new_conversation(client, world.customer_token)
     events = await send(
         client, world.customer_token, conversation_id, "When will my refund for TA-10001 arrive?"
     )
     done = events[-1][1]["message"]
-    assert done["content"] == "Refunds take 5 to 7 days [3], and will reach you within 7 days."
+    assert done["content"] == "Refunds take 5 to 7 days [1], and will reach you within 7 days."
 
 
 def tokens_of(events) -> list[str]:

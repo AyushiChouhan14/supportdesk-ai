@@ -47,6 +47,12 @@ from app.repositories import conversations
 from app.schemas.chat import MessageOut, SourceOut
 from app.services import retrieval
 from app.services.conversations import CONVERSATION_NOT_FOUND, message_out
+from app.services.grounding import (
+    DOCUMENT_ORDER_TRIGGER,
+    DOCUMENT_TRIGGER,
+    Grounding,
+    check_grounding,
+)
 from app.services.ingestion import SessionFactory
 from app.services.intent import asks_to_skip_approval, is_follow_up, is_order_question
 from app.services.language import detect_language, small_talk
@@ -473,16 +479,36 @@ class _Reply:
     # What the tools said, to check the reply against, and what the check found wrong.
     facts: Facts = field(default_factory=Facts)
     problem: Problem | None = None
+    # Why a documents answer failed its citation and number check, for the log.
+    ungrounded: dict[str, Any] | None = None
     saved: bool = False
 
-    def gate(self, *, orders: bool, delivery: bool | None = None) -> SentenceGate:
-        return SentenceGate(
-            lambda s: check_sentence(s, self.facts, orders=orders, delivery=delivery),
-            ORDER_TRIGGER if orders or delivery else ACTION_TRIGGER,
-        )
+    def gate(
+        self, *, orders: bool, delivery: bool | None = None, grounding: Grounding | None = None
+    ) -> SentenceGate:
+        """``grounding``: a documents answer, so citations and numbers are checked too."""
+
+        def check(sentence: str) -> Problem | None:
+            problem = check_sentence(sentence, self.facts, orders=orders, delivery=delivery)
+            if problem is None and grounding is not None:
+                found = check_grounding(sentence, grounding)
+                if found is not None:
+                    self.ungrounded = found.log_fields(len(grounding.sources))
+                    problem = found.problem
+            return problem
+
+        about_orders = orders or delivery
+        if grounding is not None:
+            trigger = DOCUMENT_ORDER_TRIGGER if about_orders else DOCUMENT_TRIGGER
+        else:
+            trigger = ORDER_TRIGGER if about_orders else ACTION_TRIGGER
+        return SentenceGate(check, trigger)
 
     def _replacement(self) -> tuple[str, Evidence]:
         language = self.turn.language
+        if self.problem in (Problem.UNKNOWN_SOURCE, Problem.UNSUPPORTED_NUMBER):
+            replies = GUEST_WEAK_EVIDENCE_REPLY if self.turn.guest else WEAK_EVIDENCE_REPLY
+            return replies[language], Evidence.WEAK
         if self.problem is Problem.DELIVERY_GUESS:
             return delivery_reply(self.facts, language), Evidence.TOOLS
         if self.problem is Problem.ELIGIBILITY_CONTRADICTION:
@@ -494,18 +520,24 @@ class _Reply:
 
     async def corrected(self) -> AsyncIterator[ChatEvent]:
         """Saves code's own reply in place of the one that failed a check. Only its
-        ``done`` event is sent: clients show the saved message, not the streamed text."""
+        ``done`` event is sent: clients show the saved message, not the streamed text.
+        A documents answer that failed is a weak answer, so it opens a ticket like one."""
+        problem = self.problem
+        self.text, self.evidence = self._replacement()
+        self.provided = []
+        if self.evidence is Evidence.WEAK and not self.turn.guest:
+            self.escalation = TicketReason.WEAK_EVIDENCE
+        message = await self.save(MessageStatus.COMPLETE)
         logger.info(
             "reply replaced",
             extra={
                 "tenant_id": str(self.turn.tenant_id),
                 "conversation_id": str(self.turn.conversation_id),
-                "problem": self.problem.value if self.problem else None,
+                "message_id": str(message.id),
+                "problem": problem.value if problem else None,
+                **(self.ungrounded or {}),
             },
         )
-        self.text, self.evidence = self._replacement()
-        self.provided = []
-        message = await self.save(MessageStatus.COMPLETE)
         yield ChatEvent("done", {"message": message.model_dump(mode="json")})
 
     def sources(self, *, final: bool) -> list[SourceOut]:
@@ -702,7 +734,10 @@ async def _answer_from_documents(
     reply.stats = reply.stats or CallStats()
     stream = llm.stream(messages, reply.stats)
     opening = _Opening()
-    gate = reply.gate(orders=False, delivery=about_order)
+    grounding = Grounding.build(
+        [f"{s.title}\n{s.heading or ''}\n{s.content}" for s in sources], turn.question
+    )
+    gate = reply.gate(orders=False, delivery=about_order, grounding=grounding)
     try:
         async for text in stream:
             if not isinstance(text, str):

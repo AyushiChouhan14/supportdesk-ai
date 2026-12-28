@@ -1,0 +1,21 @@
+{
+  "kind": "questions",
+  "title": "Trial (5 questions)",
+  "model": "openai/gpt-oss-120b",
+  "provider_host": "api.groq.com",
+  "strategy": "headings",
+  "dataset_hash": "05680e8b4b032d00",
+  "mock_llm": false,
+  "seeded_at": "2026-12-28T08:21:41.193592+00:00",
+  "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "max_output_tokens": 700,
+  "temperature": 0.2,
+  "question_ids": [
+    "en-04",
+    "en-14",
+    "hg-12",
+    "hi-01",
+    "hi-13"
+  ],
+  "started_at": "2026-12-28T08:22:41+00:00"
+}

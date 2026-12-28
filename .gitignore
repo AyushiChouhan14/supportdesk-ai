@@ -7,6 +7,8 @@ node_modules/
 __pycache__/
 .venv/
 uploads/
+eval/.data/
+eval/runs/mock-*/
 *.log
 .coverage
 .pytest_cache/

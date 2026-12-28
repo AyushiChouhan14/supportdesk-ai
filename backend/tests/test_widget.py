@@ -296,7 +296,9 @@ async def test_a_guest_policy_question_is_answered_from_the_documents(
 ) -> None:
     token = await guest_session(client, world.tenant)
     conversation = await guest_conversation(client, token)
-    response, events = await ask(client, token, conversation, "How many days to return an item?")
+    response, events = await ask(
+        client, token, conversation, "How many days after delivery can I return an item?"
+    )
     assert response.status_code == 200
     assert streamed_text(events) == "You can return within 14 days [1]."
     done = events[-1][1]["message"]
@@ -372,7 +374,9 @@ async def test_a_guest_answer_claiming_a_forward_is_replaced_and_opens_no_ticket
     ]
     token = await guest_session(client, world.tenant)
     conversation = await guest_conversation(client, token)
-    _, events = await ask(client, token, conversation, "How many days to return an item?")
+    _, events = await ask(
+        client, token, conversation, "How many days after delivery can I return an item?"
+    )
     done = events[-1][1]["message"]
     assert done["evidence"] == Evidence.NEEDS_PERSON
     assert done["content"] == GUEST_NEEDS_PERSON_REPLY[Language.ENGLISH]
@@ -384,10 +388,26 @@ async def test_a_guest_answer_claiming_a_forward_is_replaced_and_opens_no_ticket
     assert usage is not None and usage.guest is True
 
 
+async def test_a_guest_answer_with_an_invented_number_is_replaced_and_opens_no_ticket(
+    client: httpx.AsyncClient, db_session: AsyncSession, world: WidgetWorld
+) -> None:
+    world.provider.scripts = [reply_script("You can return within ", "90 days [1].")]
+    token = await guest_session(client, world.tenant)
+    conversation = await guest_conversation(client, token)
+    _, events = await ask(
+        client, token, conversation, "How many days after delivery can I return an item?"
+    )
+    done = events[-1][1]["message"]
+    assert done["evidence"] == Evidence.WEAK and done["sources"] == []
+    assert done["content"] == GUEST_WEAK_EVIDENCE_REPLY[Language.ENGLISH]
+    assert "90" not in streamed_text(events)
+    assert await count(db_session, Ticket, Ticket.tenant_id == world.tenant.id) == 0
+
+
 async def test_a_guest_can_retry_a_reply(client: httpx.AsyncClient, world: WidgetWorld) -> None:
     token = await guest_session(client, world.tenant)
     conversation = await guest_conversation(client, token)
-    await ask(client, token, conversation, "How many days to return an item?")
+    await ask(client, token, conversation, "How many days after delivery can I return an item?")
     retried = await client.post(
         f"/widget/conversations/{conversation}/retry", headers=bearer(token)
     )
@@ -473,12 +493,16 @@ async def test_the_daily_budget_stops_guest_replies_before_the_model_is_called(
     token = await guest_session(client, world.tenant)
     conversation = await guest_conversation(client, token)
 
-    first, _ = await ask(client, token, conversation, "How many days to return an item?")
+    first, _ = await ask(
+        client, token, conversation, "How many days after delivery can I return an item?"
+    )
     assert first.status_code == 200
     key = budget_key(world.tenant.id, datetime.now(UTC))
     assert int(await redis_client.get(key) or 0) == REPLY_TOKENS
 
-    refused, _ = await ask(client, token, conversation, "How many days to return an item?")
+    refused, _ = await ask(
+        client, token, conversation, "How many days after delivery can I return an item?"
+    )
     assert refused.status_code == 429
     assert refused.json()["detail"] == BUDGET_REACHED
     assert 0 < int(refused.headers["retry-after"]) <= 24 * 60 * 60
@@ -490,7 +514,7 @@ async def test_the_daily_budget_stops_guest_replies_before_the_model_is_called(
     response = await client.post(
         f"/conversations/{created.json()['id']}/messages",
         headers=bearer(customer),
-        json={"content": "How many days to return an item?"},
+        json={"content": "How many days after delivery can I return an item?"},
     )
     assert response.status_code == 200
 

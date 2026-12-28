@@ -1,0 +1,216 @@
+"""Checks a documents answer, sentence by sentence, against the sources it was given.
+
+- Citations: a sentence that cites a source number that wasn't sent (``[9]`` when six
+  sources were sent) fails. A customer message can fake a source; this is how it shows.
+- Numbers: every number a sentence states must appear in the sources it cites, or in any
+  source sent when it cites none, or in the customer's own question. Numbers are compared
+  as values: Devanagari digits, number words (English, Hindi, Hinglish), thousands
+  separators, currency and ranges ("5-7", "5 se 7") are read the same way on both sides.
+  Day and week counts are interchangeable ("14 days" supports "two weeks"), and a month
+  name in a source supports its number in a date ("28/12" for "28 December").
+
+Citation markers and list numbering ("1. Pack the item") aren't claims. Ambiguous number
+words ("one", "ek", "do", "दो") only count before a unit ("do din"), since they are also
+ordinary words.
+
+This catches invented figures and fake sources, not false statements without a number:
+see the limits in docs/chat-and-retrieval.md.
+"""
+
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from app.services.reply_guard import ACTION_TRIGGER, MONTHS, ORDER_TRIGGER, Problem
+
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_NUKTA = "\u093c"
+_DASHES = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-",
+                         "\u2014": "-", "\u2212": "-", "\u00a0": " "})  # fmt: skip
+_LETTER = r"a-z\u0900-\u0963\u0971-\u097f"  # Latin and Devanagari letters, not digits or ।
+
+_WORDS = {
+    # English
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+    "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
+    # Hinglish
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "paach": 5,
+    "chhe": 6, "che": 6, "chhah": 6, "saat": 7, "aath": 8, "aat": 8, "nau": 9, "das": 10,
+    "gyarah": 11, "gyaarah": 11, "barah": 12, "baarah": 12, "terah": 13, "chaudah": 14,
+    "chaudha": 14, "chodah": 14, "pandrah": 15, "pandra": 15, "solah": 16, "satrah": 17,
+    "atharah": 18, "athaarah": 18, "unnis": 19, "unnees": 19, "bees": 20, "tees": 30,
+    "chalis": 40, "chaalis": 40, "pachas": 50, "pachaas": 50, "saath": 60, "sau": 100,
+    "hazaar": 1000, "hazar": 1000,
+    # Hindi (nukta removed before matching)
+    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "पाँच": 5, "छह": 6, "छः": 6, "छै": 6,
+    "सात": 7, "आठ": 8, "नौ": 9, "दस": 10, "ग्यारह": 11, "बारह": 12, "तेरह": 13, "चौदह": 14,
+    "पंद्रह": 15, "पन्द्रह": 15, "सोलह": 16, "सत्रह": 17, "अठारह": 18, "उन्नीस": 19, "बीस": 20,
+    "पच्चीस": 25, "तीस": 30, "चालीस": 40, "पचास": 50, "साठ": 60, "नब्बे": 90, "सौ": 100,
+    "हजार": 1000,
+}  # fmt: skip
+# Also everyday words ("this one", "do not", "saath mein" = together): numbers only before
+# a unit.
+_AMBIGUOUS = frozenset(
+    {"one", "ek", "do", "teen", "che", "chhe", "nau", "das", "bees", "saath", "एक", "दो"}
+)
+_MULTIPLIERS = {"hundred": 100, "thousand": 1000, "lakh": 100_000, "sau": 100,
+                "hazaar": 1000, "hazar": 1000, "सौ": 100, "हजार": 1000, "लाख": 100_000}  # fmt: skip
+_TENS = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_ONES = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+_DAY_UNITS = r"days?|din|dino|dinon|दिन|दिनों|दिवस|कार्यदिवस"
+_WEEK_UNITS = r"weeks?|hafte|hafta|hafton|हफ्ते|हफ्ता|हफ्तों|सप्ताह"
+_HOUR_UNITS = r"hours?|hrs?|ghante|ghanta|ghanton|घंटे|घंटा|घंटों"
+_UNITS = (
+    rf"{_DAY_UNITS}|{_WEEK_UNITS}|{_HOUR_UNITS}|months?|years?|minutes?|mins?|rupees?|rs|"
+    r"percent|mahine|mahina|mahino|saal|rupaye|rupay|rupiya|महीने|महीना|महीनों|साल|वर्ष|मिनट|"
+    r"रुपये|रुपए|रुपया|प्रतिशत"
+)
+_QUALIFIER = r"(?:(?:business|working|calendar|more|extra|kaam ke|कार्य|कामकाजी)\s+)?"
+_BEFORE_UNIT = re.compile(rf"\s*-?\s*{_QUALIFIER}(?:{_UNITS})(?![{_LETTER}])")
+
+_by_length = sorted(_WORDS, key=len, reverse=True)
+_NUMBER_WORD = re.compile(
+    rf"(?<![{_LETTER}])(?:(?P<tens>{'|'.join(_TENS)})[- ](?P<ones>{'|'.join(_ONES)})|"
+    rf"(?P<word>{'|'.join(_by_length)}))"
+    rf"(?:[- ](?P<mult>{'|'.join(_MULTIPLIERS)}))?(?![{_LETTER}])"
+)
+_NUMBER = re.compile(r"\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+_CITATION = re.compile(r"\[\s*(\d{1,3}(?:\s*[,-]\s*\d{1,3})*)\s*\]|【\s*(\d{1,3})[^】]*】")
+_LIST_NUMBER = re.compile(r"(?m)(?:^|(?<=[:;]))[ \t]*\(?\d{1,2}[.)](?=\s|$)")
+# "may" is left out: "items may be exchanged" names no month.
+_month_names = sorted((m for m in MONTHS if m != "may"), key=len, reverse=True)
+_MONTH_NAME = re.compile(rf"(?<![{_LETTER}])({'|'.join(_month_names)})(?![{_LETTER}])")
+_COUNTED = re.compile(
+    rf"(?P<n>\d+)\s*-?\s*{_QUALIFIER}(?P<unit>{_DAY_UNITS}|{_WEEK_UNITS}|{_HOUR_UNITS})"
+    rf"(?![{_LETTER}])"
+)
+
+# Holds a sentence back from its first digit, citation bracket or number word.
+_NUMBER_TRIGGER = (
+    r"\d|\[|【|"
+    rf"(?<![{_LETTER}])(?:{'|'.join([*_by_length, *_MULTIPLIERS])})(?![{_LETTER}])"
+)
+DOCUMENT_TRIGGER = re.compile(rf"{ACTION_TRIGGER.pattern}|{_NUMBER_TRIGGER}", re.IGNORECASE)
+DOCUMENT_ORDER_TRIGGER = re.compile(rf"{ORDER_TRIGGER.pattern}|{_NUMBER_TRIGGER}", re.IGNORECASE)
+
+
+def _prepare(text: str) -> str:
+    text = text.translate(_DEVANAGARI_DIGITS).translate(_DASHES).replace(_NUKTA, "")
+    return text.lower()
+
+
+def citations(text: str) -> list[int]:
+    """Every source number cited, in order, including invented ones. ``[1-3]`` is 1, 2, 3."""
+    found: list[int] = []
+    for match in _CITATION.finditer(_prepare(text)):
+        for part in re.split(r"\s*,\s*", match.group(1) or match.group(2)):
+            low, _, high = part.partition("-")
+            start = int(low)
+            end = int(high) if high else start
+            found.extend(range(start, min(end, start + 20) + 1) if end >= start else [start])
+    return found
+
+
+def _canonical(number: str) -> str:
+    whole, _, fraction = number.replace(",", "").partition(".")
+    fraction = fraction.rstrip("0")
+    return f"{int(whole)}.{fraction}" if fraction else str(int(whole))
+
+
+def _words_to_digits(text: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        if match.group("tens"):
+            value = _WORDS[match.group("tens")] + _WORDS[match.group("ones")]
+        else:
+            word = match.group("word")
+            if word in _AMBIGUOUS and not match.group("mult"):
+                if not _BEFORE_UNIT.match(text, match.end()):
+                    return match.group(0)
+            value = _WORDS[word]
+        if match.group("mult"):
+            value *= _MULTIPLIERS[match.group("mult")]
+        return str(value)
+
+    return _NUMBER_WORD.sub(replace, text)
+
+
+def _claim_text(text: str) -> str:
+    """Lower-cased text with digits in ASCII, number words as digits, and without
+    citation markers or list numbering."""
+    text = _prepare(text)
+    text = _CITATION.sub(" ", text)
+    text = _LIST_NUMBER.sub(" ", text)
+    return _words_to_digits(text)
+
+
+def numbers(text: str) -> set[str]:
+    """The numbers a text states, as canonical values ("1,499.00" is "1499")."""
+    return {_canonical(m.group(0)) for m in _NUMBER.finditer(_claim_text(text))}
+
+
+def supported_numbers(text: str) -> frozenset[str]:
+    """The numbers a source supports: what it states, plus the same day, week and hour
+    counts in the other units, and the number of each month it names."""
+    claim_text = _claim_text(text)
+    found = {_canonical(m.group(0)) for m in _NUMBER.finditer(claim_text)}
+    for match in _COUNTED.finditer(claim_text):
+        n, unit = int(match.group("n")), match.group("unit")
+        if re.fullmatch(_DAY_UNITS, unit):
+            found.add(str(n * 24))
+            if n % 7 == 0:
+                found.add(str(n // 7))
+        elif re.fullmatch(_WEEK_UNITS, unit):
+            found.add(str(n * 7))
+        elif n % 24 == 0:
+            found.add(str(n // 24))
+    for match in _MONTH_NAME.finditer(claim_text):
+        found.add(str(MONTHS[match.group(1)]))
+    return frozenset(found)
+
+
+@dataclass(frozen=True)
+class Grounding:
+    """What a documents answer may state: the numbers of each source sent (numbered from
+    1) and of the customer's question."""
+
+    sources: tuple[frozenset[str], ...]
+    question: frozenset[str]
+
+    @classmethod
+    def build(cls, sources: Sequence[str], question: str) -> "Grounding":
+        return cls(tuple(supported_numbers(s) for s in sources), frozenset(numbers(question)))
+
+    def allowed(self, cited: Iterable[int]) -> frozenset[str]:
+        chosen = list(cited) or range(1, len(self.sources) + 1)
+        return frozenset().union(*(self.sources[n - 1] for n in chosen)) | self.question
+
+
+@dataclass(frozen=True)
+class Ungrounded:
+    problem: Problem
+    reason: str
+    count: int  # citations or numbers that failed
+    cited: tuple[int, ...]
+
+    def log_fields(self, sources_sent: int) -> dict[str, Any]:
+        """For the log: what failed and how often, never the text or the numbers."""
+        return {"reason": self.reason, "count": self.count, "cited": list(self.cited),
+                "sources_sent": sources_sent}  # fmt: skip
+
+
+def check_grounding(sentence: str, grounding: Grounding) -> Ungrounded | None:
+    cited = citations(sentence)
+    sent = len(grounding.sources)
+    unknown = [n for n in cited if not 1 <= n <= sent]
+    if unknown:
+        return Ungrounded(Problem.UNKNOWN_SOURCE, "cites_unsent_source", len(unknown), tuple(cited))
+    missing = numbers(sentence) - grounding.allowed(cited)
+    if not missing:
+        return None
+    reason = "number_not_in_cited_sources" if cited else "number_not_in_sources"
+    return Ungrounded(Problem.UNSUPPORTED_NUMBER, reason, len(missing), tuple(cited))

@@ -17,6 +17,7 @@ is checked against what code knows from this turn (``Facts``):
 
 Patterns cover English, Hinglish and Hindi. They can miss a paraphrase, so they back up
 the prompt rules rather than replace them; what they catch never reaches the customer.
+Document answers are also checked for citations and numbers (app.services.grounding).
 ``SentenceGate`` streams a reply as it's written but holds back each sentence from its
 first risky word until the sentence is complete and checked.
 """
@@ -37,6 +38,9 @@ class Problem(StrEnum):
     ACTION_CLAIM = "action_claim"
     DELIVERY_GUESS = "delivery_guess"
     ELIGIBILITY_CONTRADICTION = "eligibility_contradiction"
+    # Document answers (app.services.grounding).
+    UNKNOWN_SOURCE = "unknown_source"
+    UNSUPPORTED_NUMBER = "unsupported_number"
 
 
 # --- What code knows this turn ------------------------------------------------------------
@@ -268,7 +272,7 @@ def find_action_claim(sentence: str, facts: Facts) -> str | None:
 
 # --- Delivery guesses ---------------------------------------------------------------------
 
-_MONTHS = {
+MONTHS = {
     "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3, "apr": 4,
     "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7, "aug": 8, "august": 8,
     "sep": 9, "sept": 9, "september": 9, "oct": 10, "october": 10, "nov": 11,
@@ -276,10 +280,10 @@ _MONTHS = {
     "मार्च": 3, "अप्रैल": 4, "मई": 5, "जून": 6, "जुलाई": 7, "अगस्त": 8, "सितंबर": 9,
     "सितम्बर": 9, "अक्टूबर": 10, "नवंबर": 11, "नवम्बर": 11, "दिसंबर": 12, "दिसम्बर": 12,
 }  # fmt: skip
-_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_MONTH = "|".join(sorted(MONTHS, key=len, reverse=True))
 # "May" is a month only before a year or punctuation: "item 2 may be exchanged" isn't a date.
 _MAY_DATE = r"may(?=\s*,?\s*\d{4}|\s*[.,;!?)]|$)"
-_NOT_MAY = "|".join(sorted((m for m in _MONTHS if m != "may"), key=len, reverse=True))
+_NOT_MAY = "|".join(sorted((m for m in MONTHS if m != "may"), key=len, reverse=True))
 _DAY_MONTH = re.compile(
     rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_NOT_MAY}|{_MAY_DATE})(?![a-z])"
 )
@@ -293,9 +297,9 @@ def _mentioned_dates(text: str) -> list[tuple[int | None, int, int]]:
     for match in _ISO_DATE.finditer(text):
         found.append((int(match.group(1)), int(match.group(2)), int(match.group(3))))
     for match in _DAY_MONTH.finditer(text):
-        found.append((None, _MONTHS[match.group(2)], int(match.group(1))))
+        found.append((None, MONTHS[match.group(2)], int(match.group(1))))
     for match in _MONTH_DAY.finditer(text):
-        found.append((None, _MONTHS[match.group(1)], int(match.group(2))))
+        found.append((None, MONTHS[match.group(1)], int(match.group(2))))
     for match in _SLASHED.finditer(text):
         day, month = int(match.group(1)), int(match.group(2))  # day first, as in India
         if 1 <= month <= 12 and 1 <= day <= 31:

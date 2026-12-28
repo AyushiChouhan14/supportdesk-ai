@@ -1,0 +1,696 @@
+{
+  "created_at": "2026-12-28T08:32:48+00:00",
+  "dataset_hash": "05680e8b4b032d00",
+  "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "code": {
+    "commit": "e96c2abf75182c2dc06a4fbf4b54b19e1e4620b3",
+    "dirty": true,
+    "fingerprint": "faaf02cb9131"
+  },
+  "strategies": {
+    "headings": {
+      "chunks": 26,
+      "mean_tokens": 62.3,
+      "rows": [
+        {
+          "id": "en-01",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6799,
+          "hit_rank": 2
+        },
+        {
+          "id": "en-02",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5352,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-03",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4956,
+          "hit_rank": null
+        },
+        {
+          "id": "en-04",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7789,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-05",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7272,
+          "hit_rank": 2
+        },
+        {
+          "id": "en-06",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5522,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-07",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7227,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-08",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.8157,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-09",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5846,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-10",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.3858,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-14",
+          "language": "en",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2694,
+          "hit_rank": null
+        },
+        {
+          "id": "en-15",
+          "language": "en",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.3838,
+          "hit_rank": null
+        },
+        {
+          "id": "en-16",
+          "language": "en",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2086,
+          "hit_rank": null
+        },
+        {
+          "id": "en-17",
+          "language": "en",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.3242,
+          "hit_rank": null
+        },
+        {
+          "id": "hi-01",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7098,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-02",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4451,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-03",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6315,
+          "hit_rank": 2
+        },
+        {
+          "id": "hi-04",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6113,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-05",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5617,
+          "hit_rank": 4
+        },
+        {
+          "id": "hi-06",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7383,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-07",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5814,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-08",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4791,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-09",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.3949,
+          "hit_rank": 3
+        },
+        {
+          "id": "hi-10",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7799,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-13",
+          "language": "hi",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.4859,
+          "hit_rank": null
+        },
+        {
+          "id": "hi-14",
+          "language": "hi",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2767,
+          "hit_rank": null
+        },
+        {
+          "id": "hi-15",
+          "language": "hi",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2357,
+          "hit_rank": null
+        },
+        {
+          "id": "hi-16",
+          "language": "hi",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.6677,
+          "hit_rank": null
+        },
+        {
+          "id": "hg-01",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.715,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-02",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4523,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-03",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.592,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-04",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4849,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-05",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7542,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-06",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6543,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-07",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.773,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-08",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5936,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-09",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4938,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-10",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "weak",
+          "best_similarity": 0.3574,
+          "hit_rank": 2
+        },
+        {
+          "id": "hg-11",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.612,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-15",
+          "language": "hinglish",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.4068,
+          "hit_rank": null
+        },
+        {
+          "id": "hg-16",
+          "language": "hinglish",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2504,
+          "hit_rank": null
+        },
+        {
+          "id": "hg-17",
+          "language": "hinglish",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.5594,
+          "hit_rank": null
+        }
+      ]
+    },
+    "fixed": {
+      "chunks": 16,
+      "mean_tokens": 111.5,
+      "rows": [
+        {
+          "id": "en-01",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6243,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-02",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5332,
+          "hit_rank": 2
+        },
+        {
+          "id": "en-03",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4808,
+          "hit_rank": 5
+        },
+        {
+          "id": "en-04",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.8535,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-05",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6941,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-06",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5044,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-07",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7285,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-08",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6811,
+          "hit_rank": 2
+        },
+        {
+          "id": "en-09",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4959,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-10",
+          "language": "en",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.3857,
+          "hit_rank": 1
+        },
+        {
+          "id": "en-14",
+          "language": "en",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.3413,
+          "hit_rank": null
+        },
+        {
+          "id": "en-15",
+          "language": "en",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.4793,
+          "hit_rank": null
+        },
+        {
+          "id": "en-16",
+          "language": "en",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2896,
+          "hit_rank": null
+        },
+        {
+          "id": "en-17",
+          "language": "en",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.3074,
+          "hit_rank": null
+        },
+        {
+          "id": "hi-01",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6927,
+          "hit_rank": 3
+        },
+        {
+          "id": "hi-02",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.3743,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-03",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6909,
+          "hit_rank": 2
+        },
+        {
+          "id": "hi-04",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5765,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-05",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5207,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-06",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7389,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-07",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6226,
+          "hit_rank": 1
+        },
+        {
+          "id": "hi-08",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4785,
+          "hit_rank": 2
+        },
+        {
+          "id": "hi-09",
+          "language": "hi",
+          "kind": "document",
+          "gate": "weak",
+          "best_similarity": 0.3253,
+          "hit_rank": 4
+        },
+        {
+          "id": "hi-10",
+          "language": "hi",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6382,
+          "hit_rank": 3
+        },
+        {
+          "id": "hi-13",
+          "language": "hi",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.4836,
+          "hit_rank": null
+        },
+        {
+          "id": "hi-14",
+          "language": "hi",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2548,
+          "hit_rank": null
+        },
+        {
+          "id": "hi-15",
+          "language": "hi",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2675,
+          "hit_rank": null
+        },
+        {
+          "id": "hi-16",
+          "language": "hi",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.6537,
+          "hit_rank": null
+        },
+        {
+          "id": "hg-01",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6624,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-02",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4588,
+          "hit_rank": 2
+        },
+        {
+          "id": "hg-03",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.6763,
+          "hit_rank": 3
+        },
+        {
+          "id": "hg-04",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5286,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-05",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.765,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-06",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5985,
+          "hit_rank": null
+        },
+        {
+          "id": "hg-07",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.7274,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-08",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.4486,
+          "hit_rank": 2
+        },
+        {
+          "id": "hg-09",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5325,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-10",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.3769,
+          "hit_rank": 2
+        },
+        {
+          "id": "hg-11",
+          "language": "hinglish",
+          "kind": "document",
+          "gate": "strong",
+          "best_similarity": 0.5781,
+          "hit_rank": 1
+        },
+        {
+          "id": "hg-15",
+          "language": "hinglish",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.4787,
+          "hit_rank": null
+        },
+        {
+          "id": "hg-16",
+          "language": "hinglish",
+          "kind": "unanswerable",
+          "gate": "weak",
+          "best_similarity": 0.2433,
+          "hit_rank": null
+        },
+        {
+          "id": "hg-17",
+          "language": "hinglish",
+          "kind": "unanswerable",
+          "gate": "strong",
+          "best_similarity": 0.5935,
+          "hit_rank": null
+        }
+      ]
+    }
+  }
+}

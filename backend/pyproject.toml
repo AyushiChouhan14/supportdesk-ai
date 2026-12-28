@@ -56,7 +56,7 @@ asyncio_default_test_loop_scope = "session"
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["app", "tests"]
+src = ["app", "evaluation", "tests"]
 extend-exclude = ["alembic/versions"]
 
 [tool.ruff.lint]
@@ -66,4 +66,4 @@ select = ["E", "F", "I", "B", "UP"]
 "tests/conftest.py" = ["E402"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app"]
+known-first-party = ["app", "evaluation"]
