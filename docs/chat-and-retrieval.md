@@ -25,6 +25,15 @@ Questions about the customer's own orders are answered with database tools inste
 cd backend && RUN_MODEL_TESTS=1 .venv/bin/pytest -q tests/test_retrieval_model.py
 ```
 
+## Action claims
+
+The assistant can't forward, create, approve, schedule or refund anything: only the customer's Confirm creates a request and only an agent decides it. Code enforces that in two places (`app/services/intent.py`, `app/services/reply_guard.py`):
+
+- **Asking to skip approval** ("bina approval ke refund kar do", "approve my refund yourself", "बिना अप्रूवल के रिफंड कर दो") gets a fixed reply in the customer's language without calling the model: the assistant can't approve or refund, a support agent decides, and the customer can press **Talk to a person**. Its `evidence` is `"needs_person"`; the app shows Talk to a person on it (Sign in for widget guests), and no ticket opens until the customer asks.
+- **A reply that claims an action** ("I've forwarded your request to an agent", "main aapka request agent ko forward kar deta hoon", "your refund is being processed", "मैंने भेज दिया") is replaced by that same reply, unless code really did it: an approved request backs "approved", a cancelled order backs "cancelled", an existing request backs "created", and a ticket opened because a lookup failed backs "forwarded". If the reply came with a Confirm card, it's replaced by text asking the customer to check the details and press Confirm instead. Conditional promises ("once you press Confirm, an agent will review it") are allowed; "I've done it" never is.
+
+Both answer paths, documents and order tools, are checked. The prompts say the same, but the check doesn't depend on the model following them.
+
 ## LLM
 
 - `LLM_PROVIDER=mock` (the default) needs no key: it quotes the first sentence of the best source in the customer's language, so the whole flow works offline. For order questions it calls one tool chosen by keywords (eligibility or status when an order number is named or was just looked up, otherwise the order list) and then states what the tool returned, in English. It is refused when `APP_ENV=production`.

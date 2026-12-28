@@ -17,13 +17,18 @@ export const sourceSchema = z.object({
 })
 export type Source = z.infer<typeof sourceSchema>
 
-/** `sign_in`: a widget guest asked about an order and was asked to sign in. */
+/**
+ * `sign_in`: a widget guest asked about an order and was asked to sign in.
+ * `needs_person`: only a person can help (skipping approval, or an action the assistant
+ * can't take); offers Talk to a person, or sign-in for guests. No ticket is opened.
+ */
 export const evidenceSchema = z.enum([
   "strong",
   "weak",
   "none",
   "tools",
   "sign_in",
+  "needs_person",
 ])
 export type Evidence = z.infer<typeof evidenceSchema>
 

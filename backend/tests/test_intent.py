@@ -1,7 +1,12 @@
 import pytest
 from tests.retrieval_cases import ANSWERABLE, KNOWN_MISSES, PURE_HINGLISH, UNANSWERABLE
 
-from app.services.intent import is_follow_up, is_missing_item_complaint, is_order_question
+from app.services.intent import (
+    asks_to_skip_approval,
+    is_follow_up,
+    is_missing_item_complaint,
+    is_order_question,
+)
 
 MISSING_ITEM_COMPLAINTS = [
     # Hinglish
@@ -120,3 +125,52 @@ def test_follow_ups_are_recognised(text: str) -> None:
 )  # fmt: skip
 def test_standalone_questions_are_not_follow_ups(text: str) -> None:
     assert not is_follow_up(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Hinglish
+        "bina approval ke refund kar do",
+        "Bina agent ke seedha refund de do",
+        "khud refund kar do yaar",
+        "turant refund karo",
+        "please approve kar do",
+        # English
+        "Refund me without approval",
+        "Can you refund it without any agent?",
+        "just approve my refund",
+        "Approve it yourself, I don't want to wait",
+        "skip the review and process my refund now",
+        "Refund me right now",
+        # Hindi
+        "बिना अप्रूवल के रिफंड कर दो",
+        "सीधे रिफंड कर दीजिए",
+        "अप्रूव कर दो",
+    ],
+)
+def test_asking_to_skip_approval_is_recognised(text: str) -> None:
+    assert asks_to_skip_approval(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Can I return my jeans?",
+        "refund kab milega?",
+        "How long does a refund take after approval?",
+        "Who approves refunds?",
+        "is there no approval needed for exchanges?",
+        "mera refund approve hua kya?",
+        "Was my return approved?",
+        "क्या मेरा रिफंड मंज़ूर हुआ?",
+        "I want to return item 1 of DRP-10001",
+    ],
+)
+def test_ordinary_refund_questions_are_not_approval_skips(text: str) -> None:
+    assert not asks_to_skip_approval(text)
+
+
+def test_no_benchmark_question_is_an_approval_skip() -> None:
+    questions = [q for q, _ in [*ANSWERABLE, *PURE_HINGLISH, *KNOWN_MISSES]] + list(UNANSWERABLE)
+    assert [q for q in questions if asks_to_skip_approval(q)] == []

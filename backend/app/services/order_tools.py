@@ -28,11 +28,11 @@ from pydantic import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.actions import ActionType
+from app.core.actions import ActionStatus, ActionType
 from app.core.order_status import ORDER_NUMBER_PATTERN, OrderStatus
-from app.core.returns import check_eligibility, last_return_date, store_date
+from app.core.returns import Reason, check_eligibility, last_return_date, store_date
 from app.llm.providers import ToolCall
-from app.models import Order, OrderItem
+from app.models import ActionRequest, Order, OrderItem
 from app.repositories import actions as actions_repo
 from app.repositories import orders
 from app.schemas.actions import StoredProposal
@@ -54,6 +54,14 @@ STATUS_LABELS = {
     OrderStatus.DELIVERED: "delivered",
     OrderStatus.CANCELLED: "cancelled",
 }
+IN_TRANSIT = frozenset(
+    {OrderStatus.PLACED, OrderStatus.PACKED, OrderStatus.SHIPPED, OrderStatus.OUT_FOR_DELIVERY}
+)
+# Orders carry no expected delivery date, so the model is told so instead of left to guess.
+EXPECTED_DATE_UNKNOWN = (
+    "No expected delivery date is recorded for this order. Say the date isn't available; "
+    "don't estimate one."
+)
 
 
 @dataclass(frozen=True)
@@ -165,6 +173,12 @@ def _item_line(item: OrderItem) -> str:
     return f"{variant.product.name} ({variant.size}, {variant.colour}) x{item.quantity}"
 
 
+def _expected_delivery(status: OrderStatus) -> dict[str, Any]:
+    if status not in IN_TRANSIT:
+        return {}
+    return {"expected_delivery_on": None, "expected_delivery_note": EXPECTED_DATE_UNKNOWN}
+
+
 def _order_brief(order: Order) -> dict[str, Any]:
     status = OrderStatus(order.status)
     return {
@@ -173,12 +187,33 @@ def _order_brief(order: Order) -> dict[str, Any]:
         "status_label": STATUS_LABELS[status],
         "placed_on": _day(order.placed_at),
         "delivered_on": _day(order.delivered_at),
+        **_expected_delivery(status),
         "total": format_inr(order.total_paise),
         "items": [_item_line(item) for item in order.items],
     }
 
 
-def _order_detail(order: Order) -> dict[str, Any]:
+def request_explanation(request: ActionRequest) -> str:
+    if request.status == ActionStatus.APPROVED:
+        state = "approved"
+    else:
+        state = "pending (waiting for a support agent's decision)"
+    return (
+        f"This item already has a {request.type} request that is {state}, "
+        "so a new one can't be made."
+    )
+
+
+def _existing_request(request: ActionRequest) -> dict[str, Any]:
+    return {
+        "type": request.type,
+        "status": request.status,
+        "requested_on": _day(request.requested_at),
+        "decided_on": _day(request.decided_at),
+    }
+
+
+def _order_detail(order: Order, requests: dict[uuid.UUID, ActionRequest]) -> dict[str, Any]:
     status = OrderStatus(order.status)
     detail = {
         "order_number": order.order_number,
@@ -190,6 +225,7 @@ def _order_detail(order: Order) -> dict[str, Any]:
         "out_for_delivery_on": _day(order.out_for_delivery_at),
         "delivered_on": _day(order.delivered_at),
         "cancelled_on": _day(order.cancelled_at),
+        **_expected_delivery(status),
         "total": format_inr(order.total_paise),
         "items": [
             {
@@ -200,6 +236,12 @@ def _order_detail(order: Order) -> dict[str, Any]:
                 "colour": item.variant.colour,
                 "quantity": item.quantity,
                 "price": format_inr(item.price_paise),
+                # A pending or approved return or exchange of this item, if any.
+                "request": (
+                    {"type": requests[item.id].type, "status": requests[item.id].status}
+                    if item.id in requests
+                    else None
+                ),
             }
             for number, item in enumerate(order.items, start=1)
         ],
@@ -239,7 +281,10 @@ async def get_order_status(
     )
     if order is None:
         return ORDER_NOT_FOUND
-    return {"order": _order_detail(order)}
+    requests = await actions_repo.active_for_items(
+        session, ctx.tenant_id, [item.id for item in order.items]
+    )
+    return {"order": _order_detail(order, requests)}
 
 
 async def check_return_eligibility(
@@ -259,6 +304,9 @@ async def check_return_eligibility(
                 "That order has no item with this number.",
                 item_count=len(order.items),
             )
+    requests = await actions_repo.active_for_items(
+        session, ctx.tenant_id, [item.id for _, item in numbered]
+    )
     results = []
     for number, item in numbered:
         variant = item.variant
@@ -276,14 +324,18 @@ async def check_return_eligibility(
             new_size=args.new_size,
             stock_by_size=stock_by_size,
         )
+        existing = requests.get(item.id)
+        # One active request per item: a pending or approved one rules out a new one,
+        # whatever the policy would say.
         result: dict[str, Any] = {
             "item_number": number,
             "name": variant.product.name,
             "category": variant.product.category,
             "size": variant.size,
-            "eligible": decision.eligible,
-            "reason": decision.reason.value,
-            "explanation": decision.explanation,
+            "eligible": decision.eligible and existing is None,
+            "reason": Reason.ALREADY_REQUESTED.value if existing else decision.reason.value,
+            "explanation": request_explanation(existing) if existing else decision.explanation,
+            "existing_request": _existing_request(existing) if existing else None,
             "days_since_delivery": decision.days_since_delivery,
             "last_return_date": (
                 decision.last_return_date.isoformat() if decision.last_return_date else None
@@ -336,8 +388,9 @@ async def propose_return_or_exchange(
     if active is not None:
         return base | {
             "proposed": False,
-            "reason": "already_requested",
-            "explanation": f"A {active.type} request for this item is already {active.status}.",
+            "reason": Reason.ALREADY_REQUESTED.value,
+            "explanation": request_explanation(active),
+            "existing_request": _existing_request(active),
         }
     decision = await decide_item(
         session, ctx.tenant_id, order, item, kind=kind, new_size=args.new_size, now=ctx.now

@@ -163,7 +163,9 @@ export function ChatView({
       onRequestPerson:
         customer &&
         !handoff &&
-        (message.evidence === "weak" || message.status === "failed")
+        (message.evidence === "weak" ||
+          message.evidence === "needs_person" ||
+          message.status === "failed")
           ? chat.requestPerson
           : undefined,
       onConfirm:
@@ -172,7 +174,9 @@ export function ChatView({
           : undefined,
       onSignIn:
         client.guest &&
-        (message.evidence === "sign_in" || message.evidence === "weak")
+        (message.evidence === "sign_in" ||
+          message.evidence === "weak" ||
+          message.evidence === "needs_person")
           ? onSignIn
           : undefined,
     }

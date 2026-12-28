@@ -4,8 +4,9 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.actions import ActionStatus, ActionType
 from app.core.order_status import OrderStatus
-from app.models import Order, OrderItem, Product, ProductVariant, Tenant, User
+from app.models import ActionRequest, Order, OrderItem, Product, ProductVariant, Tenant, User
 
 
 async def make_product(
@@ -81,3 +82,32 @@ async def make_order(
     session.add(order)
     await session.flush()
     return order
+
+
+async def make_return_request(
+    session: AsyncSession,
+    order: Order,
+    item_number: int,
+    *,
+    status: ActionStatus,
+    requested_at: datetime,
+    decided_at: datetime | None = None,
+) -> ActionRequest:
+    """A return request the customer already confirmed, as an agent left it."""
+    item = order.items[item_number - 1]
+    request = ActionRequest(
+        tenant_id=order.tenant_id,
+        order_item_id=item.id,
+        requested_by=order.customer_id,
+        type=ActionType.RETURN.value,
+        status=status.value,
+        quantity=item.quantity,
+        refund_paise=item.price_paise * item.quantity,
+        idempotency_key=uuid.uuid4().hex,
+        requested_at=requested_at,
+        decided_at=None if status is ActionStatus.PENDING else decided_at or requested_at,
+        decision_note=None,
+    )
+    session.add(request)
+    await session.flush()
+    return request

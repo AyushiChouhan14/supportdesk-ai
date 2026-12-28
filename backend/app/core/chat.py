@@ -25,6 +25,9 @@ class Evidence(StrEnum):
     TOOLS = "tools"
     # A widget guest asked about orders: they're asked to sign in, nothing is looked up.
     SIGN_IN = "sign_in"
+    # The customer asked for something only a person can do (skip approval, refund now), or
+    # the model claimed an action code didn't take: a person is offered instead.
+    NEEDS_PERSON = "needs_person"
 
 
 class ConversationStatus(StrEnum):

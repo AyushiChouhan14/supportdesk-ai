@@ -13,7 +13,7 @@ Quick ranges (today, 7, 30 or 90 days) or a custom range, kept in the URL (`?ran
 | Number | From |
 | --- | --- |
 | Questions | Customer messages created in the range, split into signed-in customers and widget guests |
-| How replies went | Assistant replies in the range by evidence: answered from documents, from order data, small talk, not found, guests asked to sign in, stopped, failed |
+| How replies went | Assistant replies in the range by evidence: answered from documents, from order data, small talk, not found, guests asked to sign in, offered a person instead of acting (`needs_person`), stopped, failed |
 | Escalation rate | Of the conversations with a question in the range, the share that got a ticket in the range. Tickets per day counts every ticket opened that day |
 | Reply time p50 and p95 | `percentile_cont` over finished chat replies (`llm_usage`, status `ok`): the whole reply, and the wait for its first word |
 | Tokens | Prompt and completion tokens from `llm_usage`, split into chat replies, ticket suggestions and guest replies. Rows whose counts were estimated (the provider sent no usage, e.g. a stopped reply) are counted separately |

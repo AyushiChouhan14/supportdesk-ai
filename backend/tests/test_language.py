@@ -15,6 +15,8 @@ from app.services.language import detect_language, small_talk
         ("return kitne din me kar sakte hai?", Language.HINGLISH),
         ("laptop bechte ho kya?", Language.HINGLISH),
         ("refund kab?", Language.HINGLISH),
+        ("DRP-10006 kab tak aayega?", Language.HINGLISH),
+        ("My order DRP-10005 kab pahunchega?", Language.HINGLISH),
         ("रिफंड कितने दिन में मिलेगा?", Language.HINDI),
         ("क्या मैं order DRP-10001 return कर सकता हूँ?", Language.HINDI),
         ("", Language.ENGLISH),

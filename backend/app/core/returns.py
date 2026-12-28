@@ -33,6 +33,9 @@ class Reason(StrEnum):
     SIZE_NOT_OFFERED = "size_not_offered"
     SAME_SIZE = "same_size"
     SIZE_OUT_OF_STOCK = "size_out_of_stock"
+    # Decided from the database, not by check_eligibility: the item already has a pending
+    # or approved request (one active request per item).
+    ALREADY_REQUESTED = "already_requested"
 
 
 EXPLANATIONS = {
@@ -47,6 +50,7 @@ EXPLANATIONS = {
         "The requested size is out of stock, so an exchange isn't possible. "
         "The item can be returned for a refund instead."
     ),
+    Reason.ALREADY_REQUESTED: "This item already has a request, so a new one can't be made.",
 }
 
 

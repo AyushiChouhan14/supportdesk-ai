@@ -19,6 +19,8 @@ class RepliesOut(BaseModel):
     order_tools: int
     not_found: int
     sign_in: int
+    # Asked to skip approval, or the model claimed an action: offered a person instead.
+    needs_person: int
     small_talk: int
     failed: int
     stopped: int

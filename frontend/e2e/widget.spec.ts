@@ -26,6 +26,8 @@ const CONFIG = {
 }
 const SIGN_IN_TEXT =
   "To help with your orders, please sign in first. I can answer questions about our policies without signing in."
+const GUEST_NEEDS_PERSON_TEXT =
+  "I can't send requests to the team or approve, refund or schedule anything myself. A support agent decides every return, exchange and refund. Sign in to ask about your orders or to talk to our support team."
 const BUDGET_REACHED =
   "Guest chat has reached today's limit. Sign in to keep chatting, or try again tomorrow."
 
@@ -134,6 +136,12 @@ async function mockGuest(page: Page) {
         content,
         auth: await request.headerValue("authorization"),
       })
+      if (/approval/i.test(content)) {
+        return reply(route, content, {
+          content: GUEST_NEEDS_PERSON_TEXT,
+          evidence: "needs_person",
+        })
+      }
       return /order|DRP-/i.test(content)
         ? reply(route, content, { content: SIGN_IN_TEXT, evidence: "sign_in" })
         : reply(route, content, {
@@ -224,6 +232,22 @@ test.describe("widget page", () => {
         password: "a-good-password",
       },
     ])
+  })
+
+  test("asking a guest's assistant to skip approval offers sign-in, not a person", async ({
+    page,
+  }) => {
+    await mockGuest(page)
+    await page.goto(`/widget/${KEY}`)
+    await ask(page, "refund me without approval")
+    const answer = page.getByTestId("assistant-message").last()
+    await expect(answer).toContainText("A support agent decides every return")
+    await expect(
+      answer.getByRole("button", { name: "Sign in", exact: true })
+    ).toBeVisible()
+    await expect(
+      page.getByRole("button", { name: "Talk to a person" })
+    ).toHaveCount(0)
   })
 
   test("going back from sign-in keeps the guest chat", async ({ page }) => {

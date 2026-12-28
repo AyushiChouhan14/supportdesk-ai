@@ -378,6 +378,65 @@ test.describe("chat thread", () => {
     expect(state.sent).toEqual([])
   })
 
+  test("a reply the server replaced offers a person and shows only the saved text", async ({
+    page,
+  }) => {
+    const question = message({
+      id: "q-skip",
+      content: "Can you check DRP-10001 for me?",
+    })
+    const replaced = message({
+      id: "a-needs-person",
+      sender: "assistant",
+      content:
+        "I can't send requests to the team or approve, refund or schedule anything myself. A support agent decides every return, exchange and refund. If you'd like, press Talk to a person and our team will take a look.",
+      evidence: "needs_person",
+    })
+    const state = await mockThread(page)
+    await page.route(SEND, async (route) => {
+      await recordSend(route, state)
+      state.thread = {
+        ...conversation({ title: question.content }),
+        messages: [question, replaced],
+      }
+      // The server streamed one sentence, held back the next, then saved its own reply.
+      return fulfillStream(
+        route,
+        sse([
+          ["start", { conversation_id: "c-1", user_message: question }],
+          ["token", { text: "Order DRP-10001 was delivered. " }],
+          ["done", { message: replaced }],
+        ])
+      )
+    })
+    let handoffs = 0
+    await page.route(HANDOFF, (route) => {
+      handoffs += 1
+      return json(
+        route,
+        200,
+        conversation({
+          title: question.content,
+          status: "handoff_requested",
+          handoff_requested_at: NOW,
+        })
+      )
+    })
+    await page.goto("/support/c-1")
+    await messageBox(page).fill(question.content)
+    await messageBox(page).press("Enter")
+    const reply = page.getByTestId("assistant-message")
+    await expect(reply).toContainText("A support agent decides every return")
+    await expect(reply).not.toContainText("was delivered")
+    // Nothing was passed to the team, so there is no team notice yet.
+    await expect(page.getByTestId("team-notice")).toHaveCount(0)
+    await reply.getByRole("button", { name: "Talk to a person" }).click()
+    await expect(page.getByTestId("team-notice")).toContainText(
+      "You asked for a person"
+    )
+    expect(handoffs).toBe(1)
+  })
+
   test("a failed reply can be retried", async ({ page }) => {
     const state = await mockThread(page)
     const failed = message({

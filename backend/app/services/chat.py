@@ -48,7 +48,7 @@ from app.schemas.chat import MessageOut, SourceOut
 from app.services import retrieval
 from app.services.conversations import CONVERSATION_NOT_FOUND, message_out
 from app.services.ingestion import SessionFactory
-from app.services.intent import is_follow_up, is_order_question
+from app.services.intent import asks_to_skip_approval, is_follow_up, is_order_question
 from app.services.language import detect_language, small_talk
 from app.services.order_tools import (
     MAX_TOOL_CALLS_PER_MESSAGE,
@@ -59,6 +59,19 @@ from app.services.order_tools import (
     run_tool,
 )
 from app.services.rate_limit import check_chat_allowed
+from app.services.reply_guard import (
+    ACTION_TRIGGER,
+    DATE_UNAVAILABLE,
+    ORDER_TRIGGER,
+    Facts,
+    Problem,
+    SentenceGate,
+    check_sentence,
+    delivery_reply,
+    eligibility_reply,
+    missing_statuses,
+    request_sentence,
+)
 from app.services.retrieval import Retrieval, RetrievedChunk
 from app.services.ticket_intake import SuggestionEnqueue, hand_to_worker, open_ticket
 from app.services.widget_limits import (
@@ -140,6 +153,59 @@ GUEST_WEAK_EVIDENCE_REPLY = {
     Language.HINDI: (
         "मुझे यह हमारे सहायता लेखों में नहीं मिला, इसलिए मैं अनुमान नहीं लगाना चाहता। "
         "अपने ऑर्डर के बारे में पूछने या सपोर्ट टीम से बात करने के लिए साइन इन करें।"
+    ),
+}
+
+# Asked to skip approval, or the model claimed an action code didn't take. Offers a person
+# ("Talk to a person" in the app, sign-in in the widget); no ticket is opened for them.
+NEEDS_PERSON_REPLY = {
+    Language.ENGLISH: (
+        "I can't send requests to the team or approve, refund or schedule anything myself. "
+        "A support agent decides every return, exchange and refund. If you'd like, press "
+        "Talk to a person and our team will take a look."
+    ),
+    Language.HINGLISH: (
+        "Main khud team ko request nahi bhej sakta, aur na hi kuch approve, refund ya "
+        "schedule kar sakta hoon. Har return, exchange aur refund ka faisla support agent "
+        "karta hai. Aap chahein toh Talk to a person dabaiye, hamari team dekh legi."
+    ),
+    Language.HINDI: (
+        "मैं खुद टीम को अनुरोध नहीं भेज सकता, और न ही कुछ मंज़ूर, रिफ़ंड या शेड्यूल कर सकता हूँ। "
+        "हर रिटर्न, एक्सचेंज और रिफ़ंड का फ़ैसला सपोर्ट एजेंट करते हैं। आप चाहें तो Talk to a "
+        "person दबाएँ, हमारी टीम देख लेगी।"
+    ),
+}
+GUEST_NEEDS_PERSON_REPLY = {
+    Language.ENGLISH: (
+        "I can't send requests to the team or approve, refund or schedule anything myself. "
+        "A support agent decides every return, exchange and refund. Sign in to ask about "
+        "your orders or to talk to our support team."
+    ),
+    Language.HINGLISH: (
+        "Main khud team ko request nahi bhej sakta, aur na hi kuch approve, refund ya "
+        "schedule kar sakta hoon. Har return, exchange aur refund ka faisla support agent "
+        "karta hai. Apne orders ke baare mein poochne ya support team se baat karne ke liye "
+        "sign in kijiye."
+    ),
+    Language.HINDI: (
+        "मैं खुद टीम को अनुरोध नहीं भेज सकता, और न ही कुछ मंज़ूर, रिफ़ंड या शेड्यूल कर सकता हूँ। "
+        "हर रिटर्न, एक्सचेंज और रिफ़ंड का फ़ैसला सपोर्ट एजेंट करते हैं। अपने ऑर्डर के बारे में "
+        "पूछने या सपोर्ट टीम से बात करने के लिए साइन इन करें।"
+    ),
+}
+# A reply that offered a Confirm button but claimed the request was already made.
+PROPOSAL_REPLY = {
+    Language.ENGLISH: (
+        "Please check the details below and press Confirm to send this request. Nothing is "
+        "sent until you do, and a support agent then approves or rejects it."
+    ),
+    Language.HINGLISH: (
+        "Neeche details check karke Confirm dabaiye. Confirm dabane se pehle kuch nahi "
+        "bheja jata, aur uske baad support agent approve ya reject karta hai."
+    ),
+    Language.HINDI: (
+        "नीचे दी गई जानकारी देखकर Confirm दबाएँ। Confirm दबाने से पहले कुछ नहीं भेजा जाता, "
+        "और उसके बाद सपोर्ट एजेंट मंज़ूर या अस्वीकार करते हैं।"
     ),
 }
 
@@ -404,7 +470,43 @@ class _Reply:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     # The latest return or exchange a tool offered; the customer may confirm it.
     proposal: dict[str, Any] | None = None
+    # What the tools said, to check the reply against, and what the check found wrong.
+    facts: Facts = field(default_factory=Facts)
+    problem: Problem | None = None
     saved: bool = False
+
+    def gate(self, *, orders: bool, delivery: bool | None = None) -> SentenceGate:
+        return SentenceGate(
+            lambda s: check_sentence(s, self.facts, orders=orders, delivery=delivery),
+            ORDER_TRIGGER if orders or delivery else ACTION_TRIGGER,
+        )
+
+    def _replacement(self) -> tuple[str, Evidence]:
+        language = self.turn.language
+        if self.problem is Problem.DELIVERY_GUESS:
+            return delivery_reply(self.facts, language), Evidence.TOOLS
+        if self.problem is Problem.ELIGIBILITY_CONTRADICTION:
+            return eligibility_reply(self.facts, language), Evidence.TOOLS
+        if self.proposal is not None:
+            return PROPOSAL_REPLY[language], Evidence.TOOLS
+        replies = GUEST_NEEDS_PERSON_REPLY if self.turn.guest else NEEDS_PERSON_REPLY
+        return replies[language], Evidence.NEEDS_PERSON
+
+    async def corrected(self) -> AsyncIterator[ChatEvent]:
+        """Saves code's own reply in place of the one that failed a check. Only its
+        ``done`` event is sent: clients show the saved message, not the streamed text."""
+        logger.info(
+            "reply replaced",
+            extra={
+                "tenant_id": str(self.turn.tenant_id),
+                "conversation_id": str(self.turn.conversation_id),
+                "problem": self.problem.value if self.problem else None,
+            },
+        )
+        self.text, self.evidence = self._replacement()
+        self.provided = []
+        message = await self.save(MessageStatus.COMPLETE)
+        yield ChatEvent("done", {"message": message.model_dump(mode="json")})
 
     def sources(self, *, final: bool) -> list[SourceOut]:
         if not final:
@@ -577,10 +679,14 @@ async def _close(stream: AsyncIterator[Any]) -> None:
 
 
 async def _answer_from_documents(
-    reply: _Reply, found: Retrieval, llm: LlmClient
+    reply: _Reply, found: Retrieval, llm: LlmClient, *, about_order: bool = False
 ) -> AsyncIterator[ChatEvent]:
     """Answers from the retrieved chunks. Leaves ``reply.evidence`` unset if the model
-    found no answer in them (it replied NO_ANSWER or nothing)."""
+    found no answer in them (it replied NO_ANSWER or nothing).
+
+    ``about_order``: the customer asked about their own order. The policies can't say
+    when that order arrives, so a sentence estimating it ends the reply and is replaced
+    by saying the date isn't available."""
     turn = reply.turn
     sources = [
         PromptSource(number=n, title=c.title, heading=c.heading, content=c.content)
@@ -596,6 +702,7 @@ async def _answer_from_documents(
     reply.stats = reply.stats or CallStats()
     stream = llm.stream(messages, reply.stats)
     opening = _Opening()
+    gate = reply.gate(orders=False, delivery=about_order)
     try:
         async for text in stream:
             if not isinstance(text, str):
@@ -616,10 +723,28 @@ async def _answer_from_documents(
                         "sources": [s.model_dump(mode="json") for s in reply.sources(final=False)],
                     },
                 )
-            reply.text += shown
-            yield ChatEvent("token", {"text": shown})
+            cleared = gate.feed(shown)
+            if gate.problem is not None:
+                break
+            if cleared:
+                reply.text += cleared
+                yield ChatEvent("token", {"text": cleared})
     finally:
         await _close(stream)
+    rest = gate.flush()
+    reply.problem = gate.problem
+    if rest:
+        reply.text += rest
+        yield ChatEvent("token", {"text": rest})
+    if reply.problem is Problem.DELIVERY_GUESS:
+        # The sentences before it were checked and keep their citations. Like any
+        # replacement, the saved text is sent in ``done``, not as tokens.
+        reply.problem = None
+        kept = reply.text[: len(reply.text) - len(gate.shown_of_failed)].rstrip()
+        if not kept:
+            reply.provided = []
+        unavailable = DATE_UNAVAILABLE[reply.turn.language]
+        reply.text = f"{kept} {unavailable}" if kept else unavailable
 
 
 async def _answer_with_tools(
@@ -644,8 +769,40 @@ async def _answer_with_tools(
         question=turn.question,
     )
     reply.stats = reply.stats or CallStats()
+    gate = reply.gate(orders=True)
+    async for event in _tool_rounds(reply, llm, session_factory, context, messages, gate):
+        yield event
+    if reply.evidence is not Evidence.TOOLS:
+        return  # the model said it isn't an order question
+    rest = gate.flush()
+    reply.problem = gate.problem
+    if rest:
+        reply.text += rest
+        yield ChatEvent("token", {"text": rest})
+    if reply.problem is not None or reply.evidence is not Evidence.TOOLS:
+        return
+    # Code, not the model, makes sure an existing request's status is said.
+    for existing in missing_statuses(reply.text, reply.facts):
+        sentence = request_sentence(existing, turn.language)
+        added = sentence if not reply.text or reply.text[-1].isspace() else " " + sentence
+        reply.text += added
+        yield ChatEvent("token", {"text": added})
+
+
+async def _tool_rounds(
+    reply: _Reply,
+    llm: LlmClient,
+    session_factory: SessionFactory,
+    context: ToolContext,
+    messages: list[ChatMessage],
+    gate: SentenceGate,
+) -> AsyncIterator[ChatEvent]:
+    """Model rounds and the tools they call, until the model answers without calling any.
+    Stops early, showing nothing more, once a sentence fails the reply check."""
+    assert reply.stats is not None
     opening = _Opening()
     requested = executed = 0
+    written = ""  # everything the model wrote, shown or still held by the gate
     # Every round but the last runs at least one tool, so this bounds the model calls.
     for _ in range(MAX_TOOL_CALLS_PER_MESSAGE + 1):
         choice: ToolChoice = "auto" if executed < MAX_TOOL_CALLS_PER_MESSAGE else "none"
@@ -666,12 +823,17 @@ async def _answer_with_tools(
                     break
                 if shown is None:
                     continue
-                if reply.text and not shown_this_round and not reply.text[-1].isspace():
+                if written and not shown_this_round and not written[-1].isspace():
                     shown = " " + shown.lstrip()
                 shown_this_round = True
                 reply.evidence = Evidence.TOOLS
-                reply.text += shown
-                yield ChatEvent("token", {"text": shown})
+                written += shown
+                cleared = gate.feed(shown)
+                if gate.problem is not None:
+                    return
+                if cleared:
+                    reply.text += cleared
+                    yield ChatEvent("token", {"text": cleared})
         finally:
             await _close(stream)
         if opening.declined or not calls:
@@ -689,6 +851,9 @@ async def _answer_with_tools(
             reply.tool_calls.append(outcome.record())
             if outcome.proposal is not None:
                 reply.proposal = outcome.proposal
+            reply.facts.add(outcome.name, outcome.result, proposal=outcome.proposal is not None)
+            if outcome.status == "failed":
+                reply.facts.ticket_opened = True
             results.append(ChatMessage("tool", outcome.content(), tool_call_id=call.id))
         if choice == "none":
             return  # asked to stop calling tools and didn't; whatever it wrote stands
@@ -746,6 +911,13 @@ async def run_turn(
                 yield event
             return
 
+        if asks_to_skip_approval(turn.question):
+            # Only a support agent can approve or refund; the model is never asked.
+            replies = GUEST_NEEDS_PERSON_REPLY if turn.guest else NEEDS_PERSON_REPLY
+            async for event in reply.fixed(replies, Evidence.NEEDS_PERSON):
+                yield event
+            return
+
         if turn.guest and is_order_question(turn.question):
             # Order data needs a signed-in customer. No model call, nothing looked up.
             async for event in reply.fixed(SIGN_IN_REPLY, Evidence.SIGN_IN):
@@ -760,6 +932,10 @@ async def run_turn(
             async with _closing(_answer_with_tools(reply, llm, session_factory)) as events:
                 async for event in events:
                     yield event
+            if reply.problem is not None:
+                async for event in reply.corrected():
+                    yield event
+                return
             if reply.evidence is Evidence.TOOLS:
                 message = await reply.save(MessageStatus.COMPLETE)
                 yield ChatEvent("done", {"message": message.model_dump(mode="json")})
@@ -770,7 +946,8 @@ async def run_turn(
             found = await retrieval.retrieve(session, embedder, turn.tenant_id, turn.question)
         reply.found = found
         if found.evidence is Evidence.STRONG:
-            async with _closing(_answer_from_documents(reply, found, llm)) as events:
+            documents = _answer_from_documents(reply, found, llm, about_order=tools_first)
+            async with _closing(documents) as events:
                 async for event in events:
                     yield event
         elif after_order_reply and not tools_first:
@@ -778,6 +955,10 @@ async def run_turn(
                 async for event in events:
                     yield event
 
+        if reply.problem is not None:
+            async for event in reply.corrected():
+                yield event
+            return
         if reply.evidence is None:
             # Weak evidence, or the model found no answer in what it was given.
             weak = GUEST_WEAK_EVIDENCE_REPLY if turn.guest else WEAK_EVIDENCE_REPLY

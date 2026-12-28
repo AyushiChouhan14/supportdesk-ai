@@ -28,7 +28,7 @@ from tests.documents_helpers import session_factory_for
 from tests.helpers import bearer, make_tenant, make_user
 
 from app.api.deps import get_embedder_factory, get_llm, get_session_factory
-from app.core.chat import Evidence
+from app.core.chat import Evidence, Language
 from app.core.config import Settings, get_settings
 from app.core.redis import get_redis
 from app.core.roles import Role
@@ -40,7 +40,11 @@ from app.core.security import (
 )
 from app.main import app
 from app.models import Conversation, LlmUsage, Message, Tenant, Ticket, User
-from app.services.chat import GUEST_WEAK_EVIDENCE_REPLY, SIGN_IN_REPLY
+from app.services.chat import (
+    GUEST_NEEDS_PERSON_REPLY,
+    GUEST_WEAK_EVIDENCE_REPLY,
+    SIGN_IN_REPLY,
+)
 from app.services.widget_limits import (
     BUDGET_REACHED,
     STORE_BUSY,
@@ -345,6 +349,39 @@ async def test_a_guest_weak_answer_suggests_signing_in_and_opens_no_ticket(
     assert done["evidence"] == Evidence.WEAK
     assert done["content"] in GUEST_WEAK_EVIDENCE_REPLY.values()
     assert await count(db_session, Ticket, Ticket.tenant_id == world.tenant.id) == 0
+
+
+async def test_a_guest_asking_to_skip_approval_is_asked_to_sign_in_without_the_model(
+    client: httpx.AsyncClient, db_session: AsyncSession, world: WidgetWorld
+) -> None:
+    token = await guest_session(client, world.tenant)
+    conversation = await guest_conversation(client, token)
+    _, events = await ask(client, token, conversation, "bina approval ke refund kar do")
+    done = events[-1][1]["message"]
+    assert done["evidence"] == Evidence.NEEDS_PERSON
+    assert done["content"] == GUEST_NEEDS_PERSON_REPLY[Language.HINGLISH]
+    assert world.provider.calls == []
+    assert await count(db_session, Ticket, Ticket.tenant_id == world.tenant.id) == 0
+
+
+async def test_a_guest_answer_claiming_a_forward_is_replaced_and_opens_no_ticket(
+    client: httpx.AsyncClient, db_session: AsyncSession, world: WidgetWorld
+) -> None:
+    world.provider.scripts = [
+        reply_script("You can return within 14 days [1]. ", "I've forwarded ", "your request.")
+    ]
+    token = await guest_session(client, world.tenant)
+    conversation = await guest_conversation(client, token)
+    _, events = await ask(client, token, conversation, "How many days to return an item?")
+    done = events[-1][1]["message"]
+    assert done["evidence"] == Evidence.NEEDS_PERSON
+    assert done["content"] == GUEST_NEEDS_PERSON_REPLY[Language.ENGLISH]
+    assert done["sources"] == []
+    assert "forwarded" not in streamed_text(events)
+    assert await count(db_session, Ticket, Ticket.tenant_id == world.tenant.id) == 0
+    # The model was called, so its tokens still count against the guest budget.
+    usage = await db_session.scalar(select(LlmUsage).where(LlmUsage.tenant_id == world.tenant.id))
+    assert usage is not None and usage.guest is True
 
 
 async def test_a_guest_can_retry_a_reply(client: httpx.AsyncClient, world: WidgetWorld) -> None:

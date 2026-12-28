@@ -82,6 +82,8 @@ def _replies(rows: list[tuple[str, str | None, int]]) -> RepliesOut:
             counts["not_found"] += count
         elif evidence == Evidence.SIGN_IN:
             counts["sign_in"] += count
+        elif evidence == Evidence.NEEDS_PERSON:
+            counts["needs_person"] += count
         elif evidence == Evidence.NONE:
             counts["small_talk"] += count
     return RepliesOut(**counts)

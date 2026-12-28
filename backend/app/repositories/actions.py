@@ -59,6 +59,22 @@ async def active_for_item(
     )
 
 
+async def active_for_items(
+    session: AsyncSession, tenant_id: uuid.UUID, order_item_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, ActionRequest]:
+    """The pending or approved request of each item that has one (at most one per item)."""
+    if not order_item_ids:
+        return {}
+    rows = await session.scalars(
+        select(ActionRequest).where(
+            ActionRequest.tenant_id == tenant_id,
+            ActionRequest.order_item_id.in_(order_item_ids),
+            ActionRequest.status.in_([s.value for s in ACTIVE_STATUSES]),
+        )
+    )
+    return {row.order_item_id: row for row in rows}
+
+
 async def exists_for_message(
     session: AsyncSession, tenant_id: uuid.UUID, message_id: uuid.UUID
 ) -> bool:

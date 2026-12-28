@@ -8,12 +8,14 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.documents_helpers import session_factory_for
 from tests.helpers import make_tenant, make_user
-from tests.order_helpers import make_order, make_product
+from tests.order_helpers import make_order, make_product, make_return_request
 
+from app.core.actions import ActionStatus
 from app.core.order_status import OrderStatus
 from app.core.returns import STORE_TIMEZONE
 from app.core.roles import Role
 from app.llm.providers import ToolCall
+from app.models import Order
 from app.services.order_tools import TOOL_SPECS, TOOLS, ToolContext, format_inr, run_tool
 
 IST = STORE_TIMEZONE
@@ -26,6 +28,8 @@ class World:
     session_factory: object
     context: ToolContext
     other_context: ToolContext
+    session: AsyncSession
+    orders: dict[str, Order]
 
 
 @pytest.fixture()
@@ -42,17 +46,17 @@ async def world(db_session: AsyncSession) -> World:
     briefs = await make_product(db_session, tenant, "Cotton Briefs", "innerwear", {"M": 9})
     s, m, _ = kurta.variants
     # Day 14 (delivered 6 Dec IST), day 15 (5 Dec, two items) and not delivered yet.
-    await make_order(
+    day_14 = await make_order(
         db_session, customer, "TA-10001", [s], delivered_at=datetime(2026, 12, 6, 9, tzinfo=IST)
     )
-    await make_order(
+    day_15 = await make_order(
         db_session,
         customer,
         "TA-10002",
         [m, briefs.variants[0]],
         delivered_at=datetime(2026, 12, 5, 21, tzinfo=IST),
     )
-    await make_order(
+    shipped = await make_order(
         db_session,
         customer,
         "TA-10003",
@@ -76,7 +80,10 @@ async def world(db_session: AsyncSession) -> World:
     def context(user) -> ToolContext:
         return ToolContext(user.tenant_id, user.id, uuid.uuid4(), NOW)
 
-    return World(session_factory_for(db_session), context(customer), context(other))
+    orders = {order.order_number: order for order in (day_14, day_15, shipped)}
+    return World(
+        session_factory_for(db_session), context(customer), context(other), db_session, orders
+    )
 
 
 async def call(world: World, name: str, arguments, context: ToolContext | None = None):
@@ -236,6 +243,91 @@ async def test_exchange_needs_the_new_size_in_stock(world: World) -> None:
 async def test_undelivered_order_is_not_returnable(world: World) -> None:
     outcome = await call(world, "check_return_eligibility", {"order_number": "TA-10003"})
     assert outcome.result["results"][0]["reason"] == "not_delivered_yet"
+
+
+REQUESTED_AT = datetime(2026, 12, 15, 10, tzinfo=IST)
+DECIDED_AT = datetime(2026, 12, 16, 18, tzinfo=IST)
+
+
+@pytest.mark.parametrize(
+    ("status", "decided_on"), [(ActionStatus.APPROVED, "2026-12-16"), (ActionStatus.PENDING, None)]
+)
+@pytest.mark.parametrize("request_kind", ["return", "exchange"])
+async def test_an_item_with_a_pending_or_approved_request_is_not_eligible_again(
+    world: World, status, decided_on, request_kind
+) -> None:
+    # Day 14 and otherwise eligible: only the earlier request stops it.
+    await make_return_request(
+        world.session,
+        world.orders["TA-10001"],
+        1,
+        status=status,
+        requested_at=REQUESTED_AT,
+        decided_at=DECIDED_AT,
+    )
+    arguments = {"order_number": "TA-10001", "item_number": 1, "request": request_kind}
+    if request_kind == "exchange":
+        arguments["new_size"] = "L"
+    outcome = await call(world, "check_return_eligibility", arguments)
+    [item] = outcome.result["results"]
+    assert item["eligible"] is False and item["reason"] == "already_requested"
+    assert item["existing_request"] == {
+        "type": "return",
+        "status": status.value,
+        "requested_on": "2026-12-15",
+        "decided_on": decided_on,
+    }
+    assert status.value in item["explanation"]
+
+    order = (await call(world, "get_order_status", {"order_number": "TA-10001"})).result["order"]
+    assert order["items"][0]["request"] == {"type": "return", "status": status.value}
+
+
+async def test_a_rejected_request_does_not_stop_a_new_one(world: World) -> None:
+    await make_return_request(
+        world.session,
+        world.orders["TA-10001"],
+        1,
+        status=ActionStatus.REJECTED,
+        requested_at=REQUESTED_AT,
+        decided_at=DECIDED_AT,
+    )
+    outcome = await call(world, "check_return_eligibility", {"order_number": "TA-10001"})
+    [item] = outcome.result["results"]
+    assert item["eligible"] is True and item["existing_request"] is None
+    order = (await call(world, "get_order_status", {"order_number": "TA-10001"})).result["order"]
+    assert order["items"][0]["request"] is None
+
+
+async def test_only_the_requested_item_is_blocked(world: World) -> None:
+    await make_return_request(
+        world.session,
+        world.orders["TA-10002"],
+        2,
+        status=ActionStatus.APPROVED,
+        requested_at=REQUESTED_AT,
+    )
+    outcome = await call(world, "check_return_eligibility", {"order_number": "TA-10002"})
+    reasons = [(r["item_number"], r["reason"]) for r in outcome.result["results"]]
+    assert reasons == [(1, "return_window_closed"), (2, "already_requested")]
+
+
+# --- Delivery dates -----------------------------------------------------------------------
+
+
+async def test_an_undelivered_order_says_its_expected_date_is_not_available(world) -> None:
+    order = (await call(world, "get_order_status", {"order_number": "TA-10003"})).result["order"]
+    assert order["expected_delivery_on"] is None
+    assert "isn't available" in order["expected_delivery_note"]
+    listed = (await call(world, "list_my_orders", {})).result["orders"]
+    shipped = next(o for o in listed if o["order_number"] == "TA-10003")
+    assert (
+        shipped["expected_delivery_on"] is None
+        and "isn't available" in (shipped["expected_delivery_note"])
+    )
+
+    delivered = (await call(world, "get_order_status", {"order_number": "TA-10001"})).result
+    assert "expected_delivery_on" not in delivered["order"]
 
 
 # --- Bad calls ----------------------------------------------------------------------------

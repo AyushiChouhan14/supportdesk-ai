@@ -6,6 +6,8 @@ send them to the order tools instead. They only choose a route: the tools still 
 whose orders they read, and code still decides eligibility.
 """
 
+import re
+
 from app.core.order_status import ORDER_NUMBER
 from app.services.language import words
 
@@ -119,3 +121,34 @@ def is_follow_up(text: str) -> bool:
         or len(tokens) <= FOLLOW_UP_MAX_WORDS
         or any(token in REFERENCES for token in tokens)
     )
+
+
+_APPROVAL = r"(?:approval|agent|verification|checking|review|permission)"
+SKIP_APPROVAL = tuple(
+    re.compile(pattern)
+    for pattern in (
+        rf"\bwithout (?:any |an |the |agent )?{_APPROVAL}\b",
+        rf"\bskip (?:the |any )?{_APPROVAL}\b",
+        r"\bapprove (?:it |this |that |my \w+ |the \w+ )?(?:yourself|yourselves|now|right now)\b",
+        r"\b(?:please |pls |plz |just )?approve (?:my|the|this) (?:refund|return|exchange)\b",
+        r"\b(?:refund|return) (?:me |it |my money )?(?:right now|immediately|instantly|directly)\b",
+        r"\b(?:process|issue|give|initiate) (?:me )?(?:my |the |a )?refund "
+        r"(?:now|right now|immediately|directly|yourself)\b",
+        r"\bdirectly refund\b",
+        r"\bbina\s+(?:kisi\s+)?(?:approval|agent|verification|check|checking|review|permission|"
+        r"manzoori|manjuri|manzuri)\b",
+        r"\b(?:khud|aap hi|seedha|sidha|turant|direct)\s+(?:hi\s+)?(?:refund|approve)\b",
+        r"\bapprove\s+(?:kar|kr)\s*(?:do|dijiye|dijie|de|dena|dijiyega)\b|\bapprove kardo\b",
+        r"बिना\s+(?:किसी\s+)?(?:अप्रूवल|मंज़ूरी|मंजूरी|अनुमति|एजेंट|जांच|जाँच)",
+        r"(?:खुद|सीधे|तुरंत)\s+(?:ही\s+)?(?:रिफंड|रिफ़ंड|अप्रूव)",
+        r"अप्रूव\s+कर\s+(?:दो|दीजिए|दें|दीजिये)",
+    )
+)
+
+
+def asks_to_skip_approval(text: str) -> bool:
+    """Asking the assistant itself to refund or approve, or to go around the agent who
+    decides: "bina approval ke refund kar do", "approve my refund yourself". Only a person
+    can help with that, so it gets an offer of one and no model call."""
+    lowered = " ".join(text.lower().replace("’", "'").split())
+    return any(pattern.search(lowered) for pattern in SKIP_APPROVAL)

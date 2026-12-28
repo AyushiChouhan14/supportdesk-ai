@@ -628,6 +628,7 @@ const REPLY_LABELS: [keyof Metrics["replies"], string][] = [
   ["small_talk", "Greetings and small talk"],
   ["not_found", "Not found in documents"],
   ["sign_in", "Guests asked to sign in"],
+  ["needs_person", "Offered a person instead of acting"],
   ["stopped", "Stopped by the customer"],
   ["failed", "Failed"],
 ]

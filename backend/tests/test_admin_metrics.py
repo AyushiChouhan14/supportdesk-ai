@@ -190,6 +190,7 @@ async def fill(store: Store) -> None:
     weak = await store.reply(second, MARCH_2, Evidence.WEAK)
     await store.reply(guest, MARCH_2, Evidence.SIGN_IN)
     await store.reply(guest, MARCH_2, Evidence.NONE)
+    await store.reply(second, MARCH_2, Evidence.NEEDS_PERSON)
     await store.reply(second, MARCH_2, None, MessageStatus.FAILED)
     await store.reply(second, MARCH_2, Evidence.STRONG, MessageStatus.STOPPED)
     outside = await store.reply(old, AFTER_RANGE)
@@ -285,6 +286,7 @@ async def test_metrics_count_only_this_stores_rows_in_the_range(
         "order_tools": 1,
         "not_found": 1,
         "sign_in": 1,
+        "needs_person": 1,
         "small_talk": 1,
         "failed": 1,
         "stopped": 1,

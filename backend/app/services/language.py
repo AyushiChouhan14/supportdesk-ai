@@ -27,7 +27,8 @@ HINGLISH_MARKERS = frozenset(
     agar lekin sirf kuch koi ek teen naya nayi purana kapda kapde saiz badalna badal
     laut lautana ho hota hoti hote lagta lagti lagega lagegi lagenge milta milti milte
     bechte bechta bechti dete deta deti karte karta karti chahte chahta chahti jaata
-    jaati jaate sakta skta skte rakhna rakha
+    jaati jaate sakta skta skte rakhna rakha tak aayega aayegi aaega aaegi ayega ayegi
+    aayenge pahunchega pahunchegi pahuchega pahuchegi
     """.split()
 )
 

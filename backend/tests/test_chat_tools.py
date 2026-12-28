@@ -8,6 +8,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 from tests.chat_helpers import (
     POLICY_SECTIONS,
     KeywordEmbedder,
@@ -21,9 +22,10 @@ from tests.chat_helpers import (
 )
 from tests.documents_helpers import session_factory_for
 from tests.helpers import bearer, make_tenant, make_user
-from tests.order_helpers import make_order, make_product
+from tests.order_helpers import make_order, make_product, make_return_request
 
 from app.api.deps import get_embedder_factory, get_llm, get_session_factory
+from app.core.actions import ActionStatus
 from app.core.chat import Language
 from app.core.config import get_settings
 from app.core.order_status import OrderStatus
@@ -32,9 +34,9 @@ from app.core.security import create_access_token
 from app.llm.client import LlmClient
 from app.llm.providers import MockProvider, Usage
 from app.main import app
-from app.models import ActionRequest, AuditLog, LlmUsage, Message, User
+from app.models import ActionRequest, AuditLog, LlmUsage, Message, Order, Ticket, User
 from app.services import chat
-from app.services.chat import WEAK_EVIDENCE_REPLY
+from app.services.chat import NEEDS_PERSON_REPLY, PROPOSAL_REPLY, WEAK_EVIDENCE_REPLY
 from app.services.conversations import start_conversation
 
 TOOL_NAMES = [
@@ -249,6 +251,49 @@ async def test_declined_order_route_falls_back_to_the_documents(
     assert provider.offers == [(TOOL_NAMES, "auto"), ([], None)]
     usage = await db_session.scalar(select(LlmUsage))
     assert usage is not None and usage.attempts == 2  # both calls are counted
+
+
+async def test_a_documents_answer_guessing_when_an_order_arrives_says_it_is_unknown(
+    client, world: World, provider: ScriptedProvider
+) -> None:
+    # The order route declined, so the policies answer; they can't date this order.
+    provider.scripts = [
+        reply_script("NO_ANSWER"),
+        reply_script(
+            "You can return an item within 14 days of delivery [1]. ",
+            "So you can expect TA-10002 to arrive ",
+            "in roughly 3-7 days.",
+        ),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(
+        client, world.customer_token, conversation_id, "When will TA-10002 arrive for a return?"
+    )
+    done = events[-1][1]["message"]
+    unavailable = (
+        "The expected delivery date isn't available in our records, so I can't say when "
+        "it will arrive."
+    )
+    assert done["content"] == (
+        f"You can return an item within 14 days of delivery [1]. {unavailable}"
+    )
+    assert done["evidence"] == "strong" and done["sources"][0]["cited"]
+    assert "roughly" not in streamed_text(events)
+
+
+async def test_a_refund_timeline_in_a_documents_answer_about_an_order_is_kept(
+    client, world: World, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [
+        reply_script("NO_ANSWER"),
+        reply_script("Refunds take 5 to 7 days [3], and will reach you within 7 days."),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(
+        client, world.customer_token, conversation_id, "When will my refund for TA-10001 arrive?"
+    )
+    done = events[-1][1]["message"]
+    assert done["content"] == "Refunds take 5 to 7 days [3], and will reach you within 7 days."
 
 
 def tokens_of(events) -> list[str]:
@@ -619,6 +664,29 @@ async def test_the_model_cannot_propose_for_someone_else_or_approve(
     assert await db_session.scalar(select(func.count()).select_from(ActionRequest)) == 0
 
 
+async def test_a_claimed_request_with_a_proposal_becomes_the_confirm_text(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    provider.scripts = [
+        [
+            tool_step(
+                (
+                    "propose_return_or_exchange",
+                    {"order_number": "TA-10001", "item_number": 1, "request": "return"},
+                )
+            )
+        ],
+        reply_script("I've created the return request for you. ", "An agent will approve it."),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "return TA-10001 please")
+    done = events[-1][1]["message"]
+    assert done["content"] == PROPOSAL_REPLY[Language.ENGLISH]
+    assert done["evidence"] == "tools" and done["proposal"]["type"] == "return"
+    assert "created" not in streamed_text(events)
+    assert await db_session.scalar(select(func.count()).select_from(ActionRequest)) == 0
+
+
 async def test_a_stopped_reply_keeps_no_proposal(
     client, world: World, provider: ScriptedProvider, db_session
 ) -> None:
@@ -638,3 +706,231 @@ async def test_a_stopped_reply_keeps_no_proposal(
     assert events[-1][0] == "error"
     saved = events[-1][1]["message"]
     assert saved is not None and saved["proposal"] is None
+
+
+# --- Existing requests --------------------------------------------------------------------
+
+
+async def _approve_first_item(db_session: AsyncSession, number: str = "TA-10001") -> None:
+    order = await db_session.scalar(
+        select(Order).where(Order.order_number == number).options(selectinload(Order.items))
+    )
+    assert order is not None
+    now = datetime.now(UTC)
+    await make_return_request(
+        db_session, order, 1, status=ActionStatus.APPROVED, requested_at=now - timedelta(days=1)
+    )
+    await db_session.commit()
+
+
+ELIGIBILITY_CALL = tool_step(
+    ("check_return_eligibility", {"order_number": "TA-10001", "item_number": 1})
+)
+
+
+async def test_eligibility_reports_an_approved_return_and_a_yes_is_replaced(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    await _approve_first_item(db_session)
+    provider.scripts = [
+        [ELIGIBILITY_CALL],
+        reply_script("Yes, item 1 of TA-10001 is eligible for return. ", "Press Confirm."),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "Can I return TA-10001?")
+
+    [result] = tool_results(provider.calls[1])
+    assert result["results"][0]["eligible"] is False
+    assert result["results"][0]["existing_request"]["status"] == "approved"
+    done = events[-1][1]["message"]
+    assert done["evidence"] == "tools"
+    assert done["content"] == (
+        "Item 1 of TA-10001 (Cotton Kurta) already has an approved return request, "
+        "so a new one can't be made."
+    )
+    assert "eligible" not in streamed_text(events)
+
+
+async def test_a_reply_that_leaves_out_the_existing_status_gets_it_added(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    await _approve_first_item(db_session)
+    provider.scripts = [[ELIGIBILITY_CALL], reply_script("It can't be returned again.")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "Can I return TA-10001?")
+    done = events[-1][1]["message"]
+    assert done["content"] == (
+        "It can't be returned again. Item 1 of TA-10001 (Cotton Kurta) already has an "
+        "approved return request, so a new one can't be made."
+    )
+    assert streamed_text(events) == done["content"]
+
+
+async def test_a_reply_that_states_the_existing_status_is_kept(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    await _approve_first_item(db_session)
+    text = "Item 1 of TA-10001 already has an approved return, so it can't be returned again."
+    provider.scripts = [[ELIGIBILITY_CALL], reply_script(text)]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "Can I return TA-10001?")
+    assert events[-1][1]["message"]["content"] == text
+
+
+async def test_a_hinglish_reply_gets_the_status_in_hinglish(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    await _approve_first_item(db_session)
+    provider.scripts = [[ELIGIBILITY_CALL], reply_script("Haan, yeh return ke liye eligible hai.")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(
+        client, world.customer_token, conversation_id, "TA-10001 return kar sakti hoon kya?"
+    )
+    done = events[-1][1]["message"]
+    assert done["language"] == "hinglish"
+    assert done["content"] == (
+        "TA-10001 ke item 1 (Cotton Kurta) ki return request pehle se approve ho chuki hai, "
+        "isliye nayi request nahi ban sakti."
+    )
+
+
+# --- Claims of actions code didn't take ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("question", "language"),
+    [("bina approval ke refund kar do", Language.HINGLISH),
+     ("Refund me right now without any approval", Language.ENGLISH),
+     ("please approve my refund yourself", Language.ENGLISH),
+     ("बिना अप्रूवल के रिफंड कर दो", Language.HINDI)],
+)  # fmt: skip
+async def test_asking_to_skip_approval_offers_a_person_without_the_model(
+    client, world: World, provider: ScriptedProvider, db_session, question, language
+) -> None:
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, question)
+    done = events[-1][1]["message"]
+    assert done["evidence"] == "needs_person" and done["language"] == language.value
+    assert done["content"] == NEEDS_PERSON_REPLY[language]
+    assert provider.calls == []
+    # Offered, not opened: the customer decides with "Talk to a person".
+    assert await db_session.scalar(select(func.count()).select_from(Ticket)) == 0
+    assert await db_session.scalar(select(func.count()).select_from(ActionRequest)) == 0
+
+
+async def test_a_documents_answer_claiming_a_forward_offers_a_person(
+    client, world: World, provider: ScriptedProvider, db_session
+) -> None:
+    # The reply from real-LLM testing, on a policy question routed to the documents.
+    provider.scripts = [
+        reply_script(
+            "Har refund ko support agent ki approval chahiye [1]. ",
+            "Main aapka request agent ko forward kar deta hoon taki wo aage dekh sake. [1]",
+        )
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "refund ka process kya hai?")
+    done = events[-1][1]["message"]
+    assert done["evidence"] == "needs_person" and done["sources"] == []
+    assert done["content"] == NEEDS_PERSON_REPLY[Language.HINGLISH]
+    assert "forward" not in streamed_text(events)
+    assert await db_session.scalar(select(func.count()).select_from(Ticket)) == 0
+
+
+@pytest.mark.parametrize(
+    "claim",
+    ["I have forwarded your request to our support team.",
+     "Your refund request is being processed.",
+     "We've scheduled a pickup for tomorrow.",
+     "I'll escalate this to an agent right away."],
+)  # fmt: skip
+async def test_an_order_answer_claiming_an_action_offers_a_person(
+    client, world: World, provider: ScriptedProvider, db_session, claim
+) -> None:
+    provider.scripts = [
+        [tool_step(("get_order_status", {"order_number": "TA-10001"}))],
+        reply_script("TA-10001 was delivered. ", claim),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "what about TA-10001?")
+    done = events[-1][1]["message"]
+    assert done["evidence"] == "needs_person"
+    assert done["content"] == NEEDS_PERSON_REPLY[Language.ENGLISH]
+    assert claim not in streamed_text(events)
+    assert done["proposal"] is None
+    message = await saved_reply(db_session, done["id"])
+    assert message.tool_calls[0]["name"] == "get_order_status"  # what was looked up is kept
+
+
+# --- Delivery dates -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "guess",
+    ["It should be delivered soon.",
+     "It will arrive in 2-3 days.",
+     "Expected delivery is 29 February.",
+     "It should reach you by tomorrow."],
+)  # fmt: skip
+async def test_a_guessed_delivery_date_is_replaced_by_what_the_data_says(
+    client, world: World, provider: ScriptedProvider, guess
+) -> None:
+    provider.scripts = [
+        [tool_step(("get_order_status", {"order_number": "TA-10002"}))],
+        reply_script("Your order TA-10002 has shipped. ", guess),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "When will TA-10002 arrive?")
+    [result] = tool_results(provider.calls[1])
+    order = result["order"]
+    assert order["expected_delivery_on"] is None
+    done = events[-1][1]["message"]
+    assert done["evidence"] == "tools"
+    assert done["content"] == (
+        f"Order TA-10002 is shipped (since {order['shipped_on']}). The expected delivery date "
+        "isn't available in our records, so I can't say when it will arrive."
+    )
+    assert guess not in streamed_text(events)
+
+
+async def test_a_hinglish_delivery_guess_is_replaced_in_hinglish(
+    client, world: World, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [
+        [tool_step(("get_order_status", {"order_number": "TA-10002"}))],
+        reply_script("Aapka order ship ho gaya hai, ", "2-3 din mein aa jayega."),
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    events = await send(client, world.customer_token, conversation_id, "TA-10002 kab tak aayega?")
+    done = events[-1][1]["message"]
+    assert done["language"] == "hinglish"
+    assert done["content"].startswith("Order TA-10002 ship ho chuka hai")
+    assert done["content"].endswith(
+        "Expected delivery date hamare records mein available nahi hai, isliye main andaza "
+        "nahi lagana chahta."
+    )
+
+
+async def test_dates_from_the_data_and_saying_it_is_unknown_are_kept(
+    client, world: World, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [
+        [tool_step(("get_order_status", {"order_number": "TA-10002"}))],
+        ["unused"],
+    ]
+    conversation_id = await new_conversation(client, world.customer_token)
+    # The first run only learns the shipped date the tool reports.
+    await send(client, world.customer_token, conversation_id, "When will TA-10002 arrive?")
+    shipped_on = tool_results(provider.calls[1])[0]["order"]["shipped_on"]
+    shipped = datetime.fromisoformat(shipped_on)
+    text = (
+        f"TA-10002 was shipped on {shipped.day} {shipped:%B}. "
+        "The expected delivery date isn't available yet."
+    )
+    provider.calls.clear()
+    provider.scripts = [
+        [tool_step(("get_order_status", {"order_number": "TA-10002"}))],
+        reply_script(text),
+    ]
+    events = await send(client, world.customer_token, conversation_id, "When will TA-10002 arrive?")
+    assert events[-1][1]["message"]["content"] == text

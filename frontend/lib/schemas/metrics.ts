@@ -16,6 +16,7 @@ export const metricsSchema = z.object({
     order_tools: count,
     not_found: count,
     sign_in: count,
+    needs_person: count,
     small_talk: count,
     failed: count,
     stopped: count,
