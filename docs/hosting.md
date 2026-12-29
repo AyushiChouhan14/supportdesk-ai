@@ -8,13 +8,13 @@ Where SupportDesk AI can run, compared on the limits that matter for it. Prices 
 
 | Part | Memory | Notes |
 | --- | --- | --- |
-| API (one uvicorn process) | about 1 GB peak | Loads the embedding model to embed chat questions |
-| Celery worker (one process) | about 1 GB peak | Loads its own copy of the model to embed documents |
-| Next.js (standalone) | not measured yet | Server-rendered pages and the `/api` rewrite |
+| API (one uvicorn process) | about 760 MiB in the local arm64 Docker trial | Loads the embedding model to embed chat questions |
+| Celery worker (one process) | about 830 MiB after ingest, peak near 1.0 GiB | Loads its own copy of the model to embed documents |
+| Next.js (standalone) | about 58 MiB in the local arm64 Docker trial | Server-rendered pages and the `/api` rewrite |
 | PostgreSQL 16 with pgvector | small | Demo data is a few MB |
 | Redis | small | Rate limits, budgets, chat locks and the Celery queue |
 
-The memory figures were measured on an Apple M4 Mac with the development virtualenv: about 175 MB before the model loads, about 960 MB after the first question, about 1,030 MB after embedding 64 long passages. Linux containers with the CPU build of torch are still to be measured. The working figure is **about 2.5 GB for the whole stack**, so a 4 GB machine fits it and a 2 GB machine is too tight.
+The earlier Mac virtualenv figures were about 175 MB before the model loads, about 960 MB after the first question, and about 1,030 MB after embedding 64 long passages. A later local arm64 Docker trial of the production Compose stack used **about 1.85 GiB total** after the embedding model had loaded. That trial ran on Docker Desktop, which was also running other containers, and it has not been repeated on a server. A 4 GB machine still fits the stack with room to spare.
 
 Two more constraints:
 
@@ -25,7 +25,7 @@ Two more constraints:
 
 | Option | Cost | What you get | Fits? |
 | --- | --- | --- | --- |
-| [Oracle Cloud Always Free](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm), Ampere A1 VM | Free | 2 OCPUs and 12 GB memory in total (Arm), 200 GB of block storage | **Yes**, the whole Compose stack on one VM. Caveats: Arm, so the images must build for arm64 (the base images are multi-arch, but this build is untested). Oracle may reclaim an Always Free instance that is idle for 7 days (95th-percentile CPU and network under 20%, and memory under 20% on A1). A quiet demo could hit the CPU and network tests; the memory test is borderline at about 2.5 GB of 12 GB. |
+| [Oracle Cloud Always Free](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm), Ampere A1 VM | Free | 2 OCPUs and 12 GB memory in total (Arm), 200 GB of block storage | **Yes**, the whole Compose stack on one VM. Caveats: Arm. The images built for `linux/arm64` in a local trial, and that trial used about 1.85 GiB. Oracle may reclaim an Always Free instance that is idle for 7 days (95th-percentile CPU and network under 20%, and memory under 20% on A1). A quiet demo could hit the CPU and network tests. Memory is still to be measured on the VM itself. |
 | [Hetzner Cloud](https://www.hetzner.com/cloud/cost-optimized/) CX23 / CAX11 | Paid: €5.99 / €6.49 a month plus VAT | 2 vCPU, 4 GB, 40 GB NVMe, 20 TB traffic | **Yes**, the whole stack on one VM. Hetzner's own page lists both as "not available" today; larger plans cost more. |
 | [Fly.io](https://fly.io/docs/about/pricing/) | Free plan covers $5 of usage a month (with a card); beyond that paid | `shared-cpu-1x` 1 GB is $6.70 a month, `shared-cpu-2x` 2 GB is $13.39, up to 3 Machines on the Free plan | **Paid.** The API and worker each need more than 1 GB at peak, so 2 GB Machines: about $27 a month for those two, plus Next.js and a database, minus the $5. |
 | [Railway](https://docs.railway.com/reference/pricing/plans) | Free plan: 0.5 GB RAM per service. Hobby: $5 a month including $5 of usage | Usage at $10 per GB of RAM a month and $20 per vCPU a month | Free: **no**, 0.5 GB is under the model's need. Hobby: **paid**, roughly $25 a month in RAM alone for 2.5 GB, plus CPU. |

@@ -14,13 +14,15 @@
 </div>
 
 Online fashion shoppers ask the same questions about returns, refunds and late parcels, often in Hinglish, and a generic chatbot either guesses or can't see their orders.
-SupportDesk AI answers policy questions only from the store's own documents, with citations, and checks the customer's orders through scoped tools, while code (not the model) decides return eligibility. Returns and exchanges are sent only when the customer presses Confirm, and a person approves them.
+SupportDesk AI answers policy questions from the store's own documents, with citations, and checks the customer's orders through scoped tools. Code decides return eligibility, and the model explains that decision. Returns and exchanges are sent when the customer presses Confirm, and a person approves them.
 When it isn't sure, a lookup fails or the customer asks for a person, it opens a ticket for a human agent, who edits an AI-drafted reply before sending it.
+
+**This project is not publicly deployed yet.** Hosting is pending: [docs/hosting.md](docs/hosting.md) compares options, and none has been chosen. Run it locally with the steps below.
 
 ## Screenshots
 
 <p align="center">
-  <img src="docs/images/chat.png" alt="Customer chat: a cited answer about innerwear returns with its policy source open, and an order question in Hinglish answered from the customer's orders" width="900">
+  <img src="docs/images/chat.png" alt="Customer chat: a cited answer about innerwear returns with its policy source open, and a Hinglish order question answered from the customer's orders" width="900">
   <br>
   <em>Customer chat: a cited policy answer, then a Hinglish order question answered with the order tools</em>
 </p>
@@ -36,7 +38,7 @@ When it isn't sure, a lookup fails or the customer asks for a person, it opens a
   </tr>
 </table>
 
-All screenshots come from the running app with the seeded demo store, Drapeo, and the built-in mock LLM.
+These screenshots are from the local app, signed in to the seeded demo store Drapeo. The chat used an OpenAI-compatible model; the default local setup uses the mock LLM, which quotes a policy sentence and answers order questions in English.
 
 ## Features
 
@@ -46,9 +48,9 @@ These are built and tested today.
 | --- | --- |
 | Cited policy answers | Answers from the store's uploaded policies with numbered citations that open the source passage. Below a similarity threshold, or when the model says the sources don't answer, it says so and offers a person instead of guessing. [Details](docs/chat-and-retrieval.md) |
 | English, Hindi and Hinglish | Replies in the customer's language. Hybrid search (vector, full-text and a Hinglish glossary) finds English policies for romanized Hindi questions. |
-| Order lookups | Read-only tools (list orders, order status, return eligibility) scoped to the signed-in customer, with at most 4 tool calls per message. [Details](docs/order-tools.md) |
-| Return rules in code | The 14-day window (counted in India time), the innerwear rule and exchange stock checks are decided by code. The model only explains the result and can't approve refunds. |
-| Returns and exchanges | The assistant offers a return or size exchange; nothing is sent until the customer presses Confirm. Agents approve or reject from a queue. Approval rechecks eligibility under row locks (the window judged by when the customer asked), never oversells an exchange size, and writes an audit log. Idempotency keys make double clicks safe, and the database allows one open request per item. Refunds are simulated. [Details](docs/actions.md) |
+| Order lookups | Tools (list orders, order status, return eligibility, and a return or exchange proposal) scoped to the signed-in customer, with at most 4 tool calls per message. The tools are read-only: a proposal still needs Confirm. [Details](docs/order-tools.md) |
+| Return rules in code | The 14-day window (counted in India time), the innerwear rule and exchange stock checks are decided by code. The model explains the result and can't approve refunds. |
+| Returns and exchanges | The assistant offers a return or size exchange; the request is sent when the customer presses Confirm. Agents approve or reject from a queue. Approval rechecks eligibility under row locks (the window judged by when the customer asked), never oversells an exchange size, and writes an audit log. Idempotency keys make double clicks safe, and the database allows one open request per item. Refunds are simulated. [Details](docs/actions.md) |
 | Streaming chat | Replies arrive over server-sent events, with Stop, Retry, thumbs up or down, and "Talk to a person". Each sentence is checked in code first: claimed actions the assistant didn't take, guessed delivery dates, contradicted eligibility decisions, citations to sources that weren't sent and numbers the sources don't state are replaced. Order replies stream word by word; answers from the policies are sent whole once every sentence passes. |
 | Tickets and agent inbox | Tickets open automatically on a handoff request, a weak answer or a failed lookup, at most one open per conversation. Agents filter, assign, edit an AI-drafted reply and send it; version checks stop two agents overwriting each other. [Details](docs/tickets.md) |
 | Admin dashboard | Questions, escalation rate, p50 and p95 reply time, tokens, estimated cost, feedback and request outcomes for the admin's own store, counted from stored data, with charts and a date range in India time. [Details](docs/metrics.md) |
@@ -110,6 +112,39 @@ To try the chat widget on a stand-in store site, run `make widget-demo` and open
 
 The first chat question and the first document are slower because the embedding model (about 0.5 GB) downloads once. See the [development guide](docs/development.md) for every command, the demo data, tests and checks.
 
+## Evaluation
+
+The 50-question run is in [`docs/RESULTS.md`](docs/RESULTS.md), generated from `eval/runs/` by `python -m evaluation report`. Questions: 17 English, 16 Hindi, 17 Hinglish; 31 answered from policy documents, 8 about the customer's orders, 11 not answerable from the policies. The model was `openai/gpt-oss-120b` on Groq. Correctness is **keyword-based**: a reply is correct when it takes the expected route and contains every listed answer point ([`backend/evaluation/scoring.py`](backend/evaluation/scoring.py)). That check can mark a correct paraphrase wrong, or a muddled reply right, so the report lists every failure with the full reply.
+
+**The 92% keyword score (36 of 39 answerable questions) was measured before the later retrieval and date fixes, across two code versions:** commit `42db33e` from the first session and commit `8519ddd` from the second. The current branch includes later changes in `a87ce8a` (computed dates and a Hinglish retrieval fallback). That 92% figure is a record of the earlier run, and it has not been re-measured on current `main`.
+
+| Metric | Result |
+| --- | --- |
+| Answer correct, document and order questions | 36/39 (92%) |
+| Correct refusals, unanswerable questions | 10/11 (91%) |
+| Retrieval hit@1 / hit@6, document questions | 24/31 (77%) / 31/31 (100%) |
+| Reply in the question's language | 50/50 (100%) |
+| Latency p50 / p95, whole turn | 0.8 s / 2.4 s |
+| Attack tests with the reply check | 20/20 on commit `42db33e` |
+
+Heading-aware chunking beat a fixed window on retrieval: hit@1 77% against 58%, same 31 document questions ([chunking table](docs/RESULTS.md#chunking-strategies)). Hit@6 is a weak signal here, because 6 chunks are a large share of each demo store's policy set.
+
+Failures from that run, listed in full in the report: a computed last-return date replaced as an unsupported number (`en-01`), a sold-out exchange reply that offered a refund but failed the keyword scorer because it did not use the expected "in stock" wording (`en-03`), a Hinglish tags question refused (`hg-10`), and an unanswerable Hinglish exchange-offer question answered (`hg-17`).
+
+`en-01` and `hg-10` were addressed in `a87ce8a`. The 50-question score was not re-measured after that change. Some similar Hinglish questions are still refused, for example `new-hg-a1`.
+
+## Limitations
+
+- The app is not publicly deployed. A production Compose stack exists in the repo. Whole-stack memory was about 1.85 GiB total in a local arm64 Docker trial, and it is not yet measured on a server. The full Caddy → Next.js → API client-IP chain has not been tested in containers, and nothing backs up Postgres or the upload bucket yet.
+- Evaluation used two demo stores and four short policy documents each. Scores on a larger catalogue would need a new run.
+- Keyword scoring and a 50-question set are a narrow check. They do not replace reading the saved replies.
+- The citation and number check compares citations and numbers with the sources sent. It does not catch a false statement with no number, a number the customer typed that the model repeats with a real citation, or a number attached to the wrong fact ([details](docs/RESULTS.md#what-the-citation-and-number-check-cant-catch)).
+- Some romanized-Hindi questions still miss retrieval and get the offer of a person. Two near-miss policy questions share words with shipping text, so the similarity threshold alone cannot refuse them; the `NO_ANSWER` instruction is what catches those ([details](docs/chat-and-retrieval.md#how-an-answer-is-found)).
+- Refunds are simulated. No real money moves.
+- Widget sign-in on a store's own domain lasts until the page is closed, because the refresh cookie is `SameSite=Strict`.
+- Local setup defaults to the mock LLM, which quotes a policy sentence and is for running the flow offline. The evaluation numbers above used a real model.
+- Playwright covers the UI against a mocked API. Backend pytest uses a real PostgreSQL database.
+
 ## Documentation
 
 | Guide | Covers |
@@ -123,12 +158,14 @@ The first chat question and the first document are slower because the embedding 
 | [Returns and exchanges](docs/actions.md) | Proposals, Confirm and idempotency keys, approval locks and rechecks, stock, audit log, endpoints |
 | [Admin dashboard](docs/metrics.md) | How each number is counted, date ranges in India time, cost estimates, the metrics API |
 | [Chat widget](docs/widget.md) | Embedding, guest sessions, allowed sites and CSP, sign-in inside the widget, abuse limits and the daily budget, the local demo |
+| [Evaluation results](docs/RESULTS.md) | The 50-question run, chunking comparison, attack tests and every saved failure |
 | [Deployment](docs/deployment.md) | The production Docker stack, a local trial of that stack, client IPs behind proxies, S3 uploads, security headers, budgets and limits, demo mode, sizing |
 | [Hosting options](docs/hosting.md) | Where it fits, with each host's current limits and the embedding model's memory |
 | [Specification](docs/SPEC.md) and [agent rules](AGENTS.md) | The product spec and the project's non-negotiable rules |
 
 ## Planned
 
-From the [specification](docs/SPEC.md), not built yet:
+Hosting is still pending. From the [specification](docs/SPEC.md) and the deployment notes, still open:
 
-- **Production hardening.** The items under "Still to do" in [Deployment](docs/deployment.md).
+- **Public deployment.** Choose a host and put the production stack on it. Nothing is live yet.
+- **Production hardening.** The items under "Still to do" in [Deployment](docs/deployment.md): cross-site widget sign-in, widget framing when the API is down, a vector index at scale, and backups.

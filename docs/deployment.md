@@ -67,7 +67,7 @@ Rules that keep this safe:
 - IPv4 addresses that Node writes as `::ffff:a.b.c.d` are unmapped first. IPv6 clients are counted per `/64`, because one subscriber usually owns a whole `/64`.
 - If per-IP limits are dodged anyway, the per-store guest limit and the daily token budgets still cap spending.
 
-Tested: unit tests for the resolver, a test against a real uvicorn server that a spoofed header from an untrusted peer is ignored, and per-client limits behind a trusted proxy. **Not yet tested:** the full Caddy → Next.js → API chain in containers (Docker was unavailable at the time of writing).
+Tested: unit tests for the resolver, a test against a real uvicorn server that a spoofed header from an untrusted peer is ignored, and per-client limits behind a trusted proxy. **Not yet tested:** the full Caddy → Next.js → API chain in containers. Local Compose trials checked health, streaming and restarts; they did not send a spoofed `X-Forwarded-For` through that chain.
 
 ## Uploads on separate hosts
 
@@ -120,7 +120,7 @@ Chat replies are server-sent events. The API sends `Cache-Control: no-cache, no-
 
 ## Sizing
 
-Measured on an Apple M4 Mac (16 GB) with the development virtualenv, before any container measurement:
+Measured first on an Apple M4 Mac (16 GB) with the development virtualenv:
 
 | Process | Peak memory |
 | --- | --- |
@@ -128,7 +128,9 @@ Measured on an Apple M4 Mac (16 GB) with the development virtualenv, before any 
 | API process after loading the model and answering a question | about 960 MB |
 | Embedding 64 long passages | about 1,030 MB |
 
-The API and the worker each load their own copy of the model, so plan for about 1 GB per API process and per worker process, plus Next.js, Postgres and Redis. Container measurements on Linux are still to be done and will replace these figures. A maximum-size 5 MB text file took about 2 minutes to embed on a laptop CPU; the task's time limit is 10 minutes. Scale the `documents` queue separately from other tasks.
+A later local arm64 Docker trial of this Compose stack, with the mock LLM and local S3, used about 1.85 GiB total after the embedding model had loaded: API about 760 MiB, worker about 830 MiB after ingest (peak near 1.0 GiB while embedding), Next.js about 58 MiB. That trial ran on Docker Desktop beside other containers. Server memory is still unmeasured.
+
+The API and the worker each load their own copy of the model. A maximum-size 5 MB text file took about 2 minutes to embed on a laptop CPU; the task's time limit is 10 minutes. Scale the `documents` queue separately from other tasks.
 
 ## Still to do
 
