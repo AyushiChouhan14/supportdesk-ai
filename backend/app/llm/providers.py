@@ -8,6 +8,8 @@ import logging
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal, Protocol
 
 import anyio
@@ -60,9 +62,15 @@ class LlmError(Exception):
 
     retryable = True
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.retry_after = retry_after
 
 
 class LlmTimeoutError(LlmError):
@@ -90,9 +98,30 @@ class ChatProvider(Protocol):
     ) -> AsyncIterator[StreamEvent]: ...
 
 
-def _error_for_status(status_code: int) -> LlmError:
+def parse_retry_after(value: str | None) -> float | None:
+    """Seconds to wait from a Retry-After header (delta seconds or an HTTP date)."""
+    if not value:
+        return None
+    raw = value.strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+
+
+def _error_for_status(status_code: int, headers: Mapping[str, str] | None = None) -> LlmError:
+    retry_after = None
+    if headers is not None and (status_code == 429 or status_code >= 500):
+        retry_after = parse_retry_after(headers.get("retry-after"))
     if status_code == 429 or status_code >= 500:
-        return LlmError(f"Provider returned {status_code}", status_code)
+        return LlmError(f"Provider returned {status_code}", status_code, retry_after)
     return LlmRequestError(f"Provider rejected the request with {status_code}", status_code)
 
 
@@ -152,7 +181,7 @@ class OpenAICompatibleProvider:
             async with self._client.stream("POST", "/chat/completions", json=payload) as response:
                 if response.status_code >= 400:
                     await response.aread()
-                    raise _error_for_status(response.status_code)
+                    raise _error_for_status(response.status_code, response.headers)
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue

@@ -28,7 +28,7 @@ from app.core.config import get_settings
 from app.core.roles import Role
 from app.core.security import create_access_token
 from app.llm.prompts import NO_ANSWER
-from app.llm.providers import LlmRequestError
+from app.llm.providers import LlmError, LlmRequestError
 from app.main import app
 from app.models import Feedback, LlmUsage, Message, Tenant, Ticket, User
 from app.services import chat
@@ -562,6 +562,25 @@ async def test_no_sentence_of_a_replaced_document_answer_is_ever_shown(
     assert "Yes, innerwear" not in str(body)
 
 
+async def test_a_computed_return_date_is_shown_but_the_same_day_count_is_not(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
+) -> None:
+    question = "If an order was delivered on 10 March 2026, until which date can it be returned?"
+    allowed = "You can return it until 24 March 2026."
+    provider.scripts = [reply_script(allowed)]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, question)
+    done = events[-1][1]["message"]
+    assert done["evidence"] == "strong" and done["content"] == allowed
+
+    provider.scripts = [reply_script("You can return it within 24 days.")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, question)
+    done = events[-1][1]["message"]
+    assert done["content"] == WEAK_EVIDENCE_REPLY[Language.ENGLISH]
+    assert "24 days" not in done["content"]
+
+
 async def test_a_number_the_sources_do_not_state_is_never_shown(
     client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider, caplog
 ) -> None:
@@ -625,6 +644,18 @@ async def test_llm_failure_saves_a_failed_reply_and_streams_an_error(
     assert error["message"]["status"] == "failed" and error["message"]["content"] == ""
     usage = await db_session.scalar(select(LlmUsage))
     assert usage is not None and usage.status == "failed"
+
+
+async def test_a_long_retry_after_shows_the_busy_message(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
+) -> None:
+    provider.scripts = [[LlmError("busy", 429, retry_after=60)]]
+    conversation_id = await new_conversation(client, world.customer_token)
+    _, events = await send(client, world.customer_token, conversation_id, "Can I return innerwear?")
+    assert [name for name, _ in events] == ["start", "error"]
+    assert events[-1][1]["detail"] == chat.REPLY_BUSY
+    assert events[-1][1]["detail"] == "The assistant is busy right now. Please try again later."
+    assert len(provider.calls) == 1
 
 
 async def test_failure_mid_document_answer_saves_none_of_the_unchecked_text(

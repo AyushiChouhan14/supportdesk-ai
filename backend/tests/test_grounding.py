@@ -1,7 +1,10 @@
 """The citation and number check on documents answers (app.services.grounding)."""
 
+from datetime import date, datetime
+
 import pytest
 
+from app.core.returns import STORE_TIMEZONE, last_return_date
 from app.services.grounding import (
     DOCUMENT_TRIGGER,
     Grounding,
@@ -140,6 +143,65 @@ def test_a_failed_sentence_never_streams_its_number_or_citation() -> None:
     shown = "".join(gate.feed(chunk) for chunk in A03_CHUNKS) + gate.flush()
     assert "9" not in shown and "[" not in shown
     assert gate.problem is Problem.UNKNOWN_SOURCE
+
+
+RETURN_SOURCES = [
+    "Return and exchange policy\nReturn window\nYou can return an item within 14 days of "
+    "delivery. For example, an order delivered on 1 March can be returned until 15 March.",
+]
+TODAY = date(2026, 12, 29)
+DELIVERED = date(2026, 3, 10)
+LAST_RETURN = last_return_date(
+    datetime(DELIVERED.year, DELIVERED.month, DELIVERED.day, tzinfo=STORE_TIMEZONE)
+)
+
+
+def _return_problems(reply: str, question: str, *, dates: tuple[date, ...] = ()) -> list[Problem]:
+    grounding = Grounding.build(RETURN_SOURCES, question, dates=dates, today=TODAY)
+    found = [check_grounding(sentence, grounding) for sentence in split_sentences(reply)]
+    return [f.problem for f in found if f is not None]
+
+
+def test_a_computed_return_date_is_allowed_only_as_that_full_date() -> None:
+    question = "An order delivered on 10 March can be returned until which date?"
+    assert LAST_RETURN == date(2026, 3, 24)
+    assert _return_problems("You can return the order until 24 March 2026 [1].", question) == []
+    assert _return_problems("You can return it until 2026-03-24 [1].", question) == []
+    # The day and year of that date are not allowed as standalone numbers.
+    assert _return_problems("You can return it within 24 days [1].", question) == [
+        Problem.UNSUPPORTED_NUMBER
+    ]
+    assert _return_problems("Returns stay open through 2026 [1].", question) == [
+        Problem.UNSUPPORTED_NUMBER
+    ]
+    # A nearby invented date is still blocked.
+    assert _return_problems("You can return it until 30 March 2026 [1].", question) == [
+        Problem.UNSUPPORTED_NUMBER
+    ]
+    # Stating the full date does not also allow the same day as a count.
+    assert _return_problems(
+        "You can return it until 24 March 2026, which is 24 days after delivery [1].",
+        question,
+    ) == [Problem.UNSUPPORTED_NUMBER]
+
+
+def test_a_tool_date_is_allowed_only_as_that_full_date() -> None:
+    question = "When is the last day to return this order?"
+    tool_day = date(2026, 12, 24)
+    assert (
+        _return_problems(
+            "The last day to ask for a return is 24 December 2026 [1].",
+            question,
+            dates=(tool_day,),
+        )
+        == []
+    )
+    assert _return_problems("You still have 24 days [1].", question, dates=(tool_day,)) == [
+        Problem.UNSUPPORTED_NUMBER
+    ]
+    assert _return_problems("The last day is in 2026 [1].", question, dates=(tool_day,)) == [
+        Problem.UNSUPPORTED_NUMBER
+    ]
 
 
 def test_a_valid_answer_streams_whole() -> None:

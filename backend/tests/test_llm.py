@@ -7,7 +7,12 @@ from tests.chat_helpers import ScriptedProvider, make_llm, reply_script
 
 from app.core.chat import Language
 from app.core.config import Settings
-from app.llm.client import CallStats, LlmStreamInterruptedError, build_llm_client
+from app.llm.client import (
+    RETRY_AFTER_CAP_SECONDS,
+    CallStats,
+    LlmStreamInterruptedError,
+    build_llm_client,
+)
 from app.llm.prompts import (
     NO_ANSWER,
     HistoryTurn,
@@ -27,6 +32,7 @@ from app.llm.providers import (
     ToolCall,
     ToolCalls,
     Usage,
+    parse_retry_after,
 )
 
 MESSAGES = [ChatMessage("system", "rules"), ChatMessage("user", "question")]
@@ -178,6 +184,24 @@ async def test_openai_provider_maps_http_errors(status, error, retryable) -> Non
     with pytest.raises(error) as caught:
         [e async for e in provider.stream(MESSAGES, max_tokens=10, temperature=0)]
     assert caught.value.retryable is retryable and caught.value.status_code == status
+    assert caught.value.retry_after is None
+
+
+async def test_openai_provider_reads_retry_after_on_429() -> None:
+    provider = provider_for(
+        lambda request: httpx.Response(429, json={"error": "slow"}, headers={"Retry-After": "2"})
+    )
+    with pytest.raises(LlmError) as caught:
+        [e async for e in provider.stream(MESSAGES, max_tokens=10, temperature=0)]
+    assert caught.value.status_code == 429 and caught.value.retry_after == 2
+    await provider.aclose()
+
+
+def test_parse_retry_after_accepts_seconds_and_rejects_garbage() -> None:
+    assert parse_retry_after("2.5") == 2.5
+    assert parse_retry_after("0") == 0
+    assert parse_retry_after(None) is None
+    assert parse_retry_after("soon") is None
 
 
 async def test_openai_provider_maps_timeouts_and_bad_chunks() -> None:
@@ -193,6 +217,33 @@ async def test_openai_provider_maps_timeouts_and_bad_chunks() -> None:
 
 
 # --- Retries, fallback and timeouts ---------------------------------------------------
+
+
+async def test_retry_after_within_the_cap_is_waited_then_retried() -> None:
+    primary = ScriptedProvider([[LlmError("busy", 429, retry_after=2)], reply_script("Hello")])
+    client, sleep = make_llm(primary)
+    text, stats = await collect(client)
+    assert text == "Hello" and stats.attempts == 2
+    assert sleep.delays == [2]
+
+
+async def test_retry_after_longer_than_the_cap_is_not_retried() -> None:
+    primary = ScriptedProvider(
+        [[LlmError("busy", 429, retry_after=RETRY_AFTER_CAP_SECONDS + 1)], reply_script("no")]
+    )
+    client, sleep = make_llm(primary)
+    with pytest.raises(LlmError) as caught:
+        await collect(client)
+    assert caught.value.status_code == 429
+    assert len(primary.calls) == 1 and sleep.delays == []
+
+
+async def test_retry_after_that_does_not_fit_in_the_timeout_is_not_waited() -> None:
+    primary = ScriptedProvider([[LlmError("busy", 429, retry_after=2)], reply_script("no")])
+    client, sleep = make_llm(primary, total_timeout=1)
+    with pytest.raises(LlmError):
+        await collect(client)
+    assert len(primary.calls) == 1 and sleep.delays == []
 
 
 async def test_retries_with_backoff_then_succeeds() -> None:

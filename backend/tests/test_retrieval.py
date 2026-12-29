@@ -11,6 +11,7 @@ from app.repositories import chunks as chunk_repo
 from app.repositories.chunks import ChunkHit
 from app.services import retrieval
 from app.services.retrieval import (
+    FALLBACK_MIN_SIMILARITY,
     MIN_SIMILARITY,
     RRF_K,
     assess_evidence,
@@ -18,6 +19,7 @@ from app.services.retrieval import (
     english_rendering,
     fuse,
     query_texts,
+    shared_key_terms,
 )
 
 
@@ -89,6 +91,53 @@ def test_evidence_threshold() -> None:
     assert assess_evidence(None) is Evidence.WEAK
     assert assess_evidence(MIN_SIMILARITY - 0.001) is Evidence.WEAK
     assert assess_evidence(MIN_SIMILARITY) is Evidence.STRONG
+    # The fallback band does not open the gate without a text hit and two shared terms.
+    assert assess_evidence(FALLBACK_MIN_SIMILARITY) is Evidence.WEAK
+    assert assess_evidence(FALLBACK_MIN_SIMILARITY - 0.001) is Evidence.WEAK
+
+
+def _chunk(content: str, score: float = 0.35) -> ChunkHit:
+    return ChunkHit(
+        chunk_id=uuid.uuid5(uuid.NAMESPACE_URL, content),
+        document_id=uuid.uuid4(),
+        title="Policy",
+        heading="Condition",
+        page=None,
+        content=content,
+        score=score,
+    )
+
+
+def test_keyword_fallback_only_in_the_band_with_two_shared_terms() -> None:
+    question = "return parcels with tags attached please?"
+    chunk = _chunk("Return and exchange policy\nItems need the original tags attached.")
+    text_ids = {chunk.chunk_id}
+    assert set(shared_key_terms(question, chunk.content)) >= {"return", "tags"}
+    assert (
+        assess_evidence(0.35, question=question, best_chunk=chunk, text_hit_ids=text_ids)
+        is Evidence.STRONG
+    )
+    # One shared term is not enough.
+    one = _chunk("Return and exchange policy\nYou can return an item within 14 days.")
+    assert (
+        assess_evidence(0.35, question=question, best_chunk=one, text_hit_ids={one.chunk_id})
+        is Evidence.WEAK
+    )
+    # Below the fallback floor, even two shared terms stay weak.
+    assert (
+        assess_evidence(
+            FALLBACK_MIN_SIMILARITY - 0.001,
+            question=question,
+            best_chunk=chunk,
+            text_hit_ids=text_ids,
+        )
+        is Evidence.WEAK
+    )
+    # Two shared terms without a full-text hit stay weak.
+    assert (
+        assess_evidence(0.35, question=question, best_chunk=chunk, text_hit_ids=set())
+        is Evidence.WEAK
+    )
 
 
 async def test_retrieval_finds_the_matching_section(db_session: AsyncSession) -> None:

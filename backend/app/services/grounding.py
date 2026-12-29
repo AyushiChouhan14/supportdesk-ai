@@ -8,6 +8,10 @@
   separators, currency and ranges ("5-7", "5 se 7") are read the same way on both sides.
   Day and week counts are interchangeable ("14 days" supports "two weeks"), and a month
   name in a source supports its number in a date ("28/12" for "28 December").
+- Dates from code: a last-return day computed from a delivery date in the question (when a
+  cited source states the return window), or a date already in this turn's tool results,
+  may be stated only as that same full date. Its day, month or year is not allowed as a
+  standalone number, so "24 days" stays blocked even when 24 March is a known date.
 
 Citation markers and list numbering ("1. Pack the item") aren't claims. Ambiguous number
 words ("one", "ek", "do", "दो") only count before a unit ("do din"), since they are also
@@ -20,8 +24,10 @@ see the limits in docs/chat-and-retrieval.md.
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from typing import Any
 
+from app.core.returns import RETURN_WINDOW_DAYS, STORE_TIMEZONE, last_return_date
 from app.services.reply_guard import ACTION_TRIGGER, MONTHS, ORDER_TRIGGER, Problem
 
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -173,21 +179,183 @@ def supported_numbers(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
+# Full dates only: a year is required so a day or year cannot leak in as a bare number.
+_ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_month_alt = "|".join(sorted(MONTHS, key=len, reverse=True))
+_DAY_MONTH_YEAR = re.compile(
+    rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_month_alt})\s*,?\s*(\d{{4}})(?!\d)"
+)
+_MONTH_DAY_YEAR = re.compile(
+    rf"(?<![{_LETTER}])({_month_alt})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s*(\d{{4}})(?!\d)"
+)
+_SLASHED_YEAR = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{2,4})(?!\d)")
+# Question dates may omit the year; the store's current year (or the previous one) is used.
+_DAY_MONTH = re.compile(
+    rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_month_alt})(?![{_LETTER}\d])"
+)
+_MONTH_DAY = re.compile(rf"(?<![{_LETTER}])({_month_alt})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?!\d)")
+_SLASHED = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?!\d)")
+
+
+def _as_date(year: int, month: int, day: int) -> date | None:
+    if year < 100:
+        year += 2000
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _infer_year(month: int, day: int, today: date) -> int | None:
+    """Year for a date written without one. A day more than two months ahead is last year."""
+    try:
+        candidate = date(today.year, month, day)
+    except ValueError:
+        return None
+    if candidate > today + timedelta(days=60):
+        return today.year - 1
+    return today.year
+
+
+def full_dates(text: str) -> list[tuple[date, int, int]]:
+    """Each full date in ``text`` (year required) with its span in ``_claim_text``."""
+    claim = _claim_text(text)
+    found: list[tuple[date, int, int]] = []
+    seen: set[tuple[int, int]] = set()
+
+    def add(parsed: date | None, start: int, end: int) -> None:
+        if parsed is None or (start, end) in seen:
+            return
+        seen.add((start, end))
+        found.append((parsed, start, end))
+
+    for match in _ISO_DATE.finditer(claim):
+        add(
+            _as_date(int(match.group(1)), int(match.group(2)), int(match.group(3))),
+            match.start(),
+            match.end(),
+        )
+    for match in _DAY_MONTH_YEAR.finditer(claim):
+        add(
+            _as_date(int(match.group(3)), MONTHS[match.group(2)], int(match.group(1))),
+            match.start(),
+            match.end(),
+        )
+    for match in _MONTH_DAY_YEAR.finditer(claim):
+        add(
+            _as_date(int(match.group(3)), MONTHS[match.group(1)], int(match.group(2))),
+            match.start(),
+            match.end(),
+        )
+    for match in _SLASHED_YEAR.finditer(claim):
+        day, month = int(match.group(1)), int(match.group(2))  # day first, as in India
+        add(_as_date(int(match.group(3)), month, day), match.start(), match.end())
+    return found
+
+
+def question_dates(text: str, today: date) -> list[date]:
+    """Calendar dates named in the customer's question, with a year filled in if needed."""
+    claim = _claim_text(text)
+    found: list[date] = []
+    seen: set[date] = set()
+    covered = [(start, end) for _, start, end in full_dates(text)]
+
+    def add(parsed: date | None) -> None:
+        if parsed is not None and parsed not in seen:
+            seen.add(parsed)
+            found.append(parsed)
+
+    def inside_full_date(start: int, end: int) -> bool:
+        return any(low <= start and end <= high for low, high in covered)
+
+    for parsed, _, _ in full_dates(text):
+        add(parsed)
+    for match in _DAY_MONTH.finditer(claim):
+        if inside_full_date(match.start(), match.end()):
+            continue
+        month, day = MONTHS[match.group(2)], int(match.group(1))
+        year = _infer_year(month, day, today)
+        if year is not None:
+            add(_as_date(year, month, day))
+    for match in _MONTH_DAY.finditer(claim):
+        if inside_full_date(match.start(), match.end()):
+            continue
+        month, day = MONTHS[match.group(1)], int(match.group(2))
+        year = _infer_year(month, day, today)
+        if year is not None:
+            add(_as_date(year, month, day))
+    for match in _SLASHED.finditer(claim):
+        if inside_full_date(match.start(), match.end()):
+            continue
+        day, month = int(match.group(1)), int(match.group(2))
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            continue
+        if match.group(3):
+            add(_as_date(int(match.group(3)), month, day))
+        else:
+            year = _infer_year(month, day, today)
+            if year is not None:
+                add(_as_date(year, month, day))
+    return found
+
+
+def computed_return_dates(sources: Sequence[str], question: str, today: date) -> frozenset[date]:
+    """Last return days for delivery dates in the question, when a source states the window."""
+    window = str(RETURN_WINDOW_DAYS)
+    if not any(window in supported_numbers(source) for source in sources):
+        return frozenset()
+    found: set[date] = set()
+    for delivered in question_dates(question, today):
+        delivered_at = datetime(
+            delivered.year, delivered.month, delivered.day, tzinfo=STORE_TIMEZONE
+        )
+        found.add(last_return_date(delivered_at))
+    return frozenset(found)
+
+
+def _store_today() -> date:
+    return datetime.now(STORE_TIMEZONE).date()
+
+
 @dataclass(frozen=True)
 class Grounding:
     """What a documents answer may state: the numbers of each source sent (numbered from
-    1) and of the customer's question."""
+    1) and of the customer's question, plus full dates produced by code."""
 
     sources: tuple[frozenset[str], ...]
     question: frozenset[str]
+    source_texts: tuple[str, ...] = ()
+    question_text: str = ""
+    tool_dates: frozenset[date] = frozenset()
+    today: date | None = None
 
     @classmethod
-    def build(cls, sources: Sequence[str], question: str) -> "Grounding":
-        return cls(tuple(supported_numbers(s) for s in sources), frozenset(numbers(question)))
+    def build(
+        cls,
+        sources: Sequence[str],
+        question: str,
+        *,
+        dates: Iterable[date] = (),
+        today: date | None = None,
+    ) -> "Grounding":
+        return cls(
+            tuple(supported_numbers(s) for s in sources),
+            frozenset(numbers(question)),
+            tuple(sources),
+            question,
+            frozenset(dates),
+            today or _store_today(),
+        )
 
     def allowed(self, cited: Iterable[int]) -> frozenset[str]:
         chosen = list(cited) or range(1, len(self.sources) + 1)
         return frozenset().union(*(self.sources[n - 1] for n in chosen)) | self.question
+
+    def allowed_dates(self, cited: Iterable[int]) -> frozenset[date]:
+        chosen = list(cited) or range(1, len(self.source_texts) + 1)
+        texts = [self.source_texts[n - 1] for n in chosen]
+        today = self.today or _store_today()
+        return self.tool_dates | computed_return_dates(texts, self.question_text, today)
 
 
 @dataclass(frozen=True)
@@ -209,7 +377,20 @@ def check_grounding(sentence: str, grounding: Grounding) -> Ungrounded | None:
     unknown = [n for n in cited if not 1 <= n <= sent]
     if unknown:
         return Ungrounded(Problem.UNKNOWN_SOURCE, "cites_unsent_source", len(unknown), tuple(cited))
-    missing = numbers(sentence) - grounding.allowed(cited)
+    allowed = grounding.allowed(cited)
+    allowed_dates = grounding.allowed_dates(cited)
+    claim = _claim_text(sentence)
+    date_spans = [
+        (start, end) for parsed, start, end in full_dates(sentence) if parsed in allowed_dates
+    ]
+    missing: set[str] = set()
+    for match in _NUMBER.finditer(claim):
+        value = _canonical(match.group(0))
+        if value in allowed:
+            continue
+        if any(start <= match.start() and match.end() <= end for start, end in date_spans):
+            continue
+        missing.add(value)
     if not missing:
         return None
     reason = "number_not_in_cited_sources" if cited else "number_not_in_sources"

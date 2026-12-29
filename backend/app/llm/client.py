@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 BACKOFF_BASE_SECONDS = 0.5
 BACKOFF_MAX_SECONDS = 4.0
+# A Retry-After longer than this is not waited out: the customer is told to try later.
+RETRY_AFTER_CAP_SECONDS = 8.0
 
 
 class LlmStreamInterruptedError(LlmError):
@@ -145,11 +147,15 @@ class LlmClient:
         providers = [self.primary] + ([self.fallback] if self.fallback else [])
         last_error: LlmError | None = None
         for provider in providers:
+            pending_wait: float | None = None
             for attempt in range(self.max_retries + 1):
+                remaining = deadline - time.monotonic()
                 if attempt:
-                    await self._sleep(
-                        min(backoff_delay(attempt - 1), max(0.0, deadline - time.monotonic()))
-                    )
+                    delay = pending_wait if pending_wait is not None else backoff_delay(attempt - 1)
+                    # A requested wait that does not fit in the remaining timeout is not taken.
+                    if pending_wait is not None and pending_wait > remaining:
+                        break
+                    await self._sleep(min(delay, max(0.0, remaining)))
                 if time.monotonic() >= deadline:
                     raise last_error or LlmTimeoutError("No time left for another attempt")
                 stats.attempts += 1
@@ -177,6 +183,9 @@ class LlmClient:
                     self._log_failure(provider, stats, exc)
                     if not exc.retryable:
                         break
+                    if exc.retry_after is not None and exc.retry_after > RETRY_AFTER_CAP_SECONDS:
+                        break  # do not retry a wait longer than the cap
+                    pending_wait = exc.retry_after
                 finally:
                     # Closing this generator doesn't close the one it was iterating.
                     with anyio.CancelScope(shield=True):
@@ -254,6 +263,7 @@ class LlmClient:
                 "error_type": type(exc).__name__,
                 "status_code": exc.status_code,
                 "retryable": exc.retryable,
+                "retry_after": exc.retry_after,
             },
         )
 

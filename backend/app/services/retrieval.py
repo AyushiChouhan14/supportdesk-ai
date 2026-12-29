@@ -31,6 +31,11 @@ MAX_QUERY_TERMS = 16
 # policy ("cash on delivery": 0.47) pass this check; the LLM's NO_ANSWER reply catches
 # those. Re-check with tests/test_retrieval_model.py after changing the model or policies.
 MIN_SIMILARITY = 0.37
+# Below the main cut, a near miss may still count as strong when the nearest chunk is also
+# a full-text hit and shares at least two of the question's key terms. The floor keeps
+# weaker off-topic questions from using that fallback.
+FALLBACK_MIN_SIMILARITY = 0.33
+FALLBACK_MIN_SHARED_TERMS = 2
 
 # Words that carry no meaning on their own. 'simple' keeps every word, so without this a
 # question would match any chunk containing "the" or "hai".
@@ -188,8 +193,30 @@ def fuse(vector_lists: list[list[ChunkHit]], text_hits: list[ChunkHit]) -> list[
     )
 
 
-def assess_evidence(best_similarity: float | None) -> Evidence:
+def shared_key_terms(question: str, chunk_text: str) -> list[str]:
+    """The question's key terms that appear as whole words in the chunk."""
+    chunk_words = set(words(chunk_text))
+    return [term for term in key_terms(question) if term in chunk_words]
+
+
+def assess_evidence(
+    best_similarity: float | None,
+    *,
+    question: str | None = None,
+    best_chunk: ChunkHit | RetrievedChunk | None = None,
+    text_hit_ids: set[uuid.UUID] | None = None,
+) -> Evidence:
     if best_similarity is not None and best_similarity >= MIN_SIMILARITY:
+        return Evidence.STRONG
+    if (
+        best_similarity is not None
+        and FALLBACK_MIN_SIMILARITY <= best_similarity < MIN_SIMILARITY
+        and question
+        and best_chunk is not None
+        and text_hit_ids is not None
+        and best_chunk.chunk_id in text_hit_ids
+        and len(shared_key_terms(question, best_chunk.content)) >= FALLBACK_MIN_SHARED_TERMS
+    ):
         return Evidence.STRONG
     return Evidence.WEAK
 
@@ -226,14 +253,26 @@ async def retrieve(
         if text_query
         else []
     )
-    best = max((hits[0].score for hits in vector_lists if hits), default=None)
+    best_hit = None
+    best = None
+    for hits in vector_lists:
+        if hits and (best is None or hits[0].score > best):
+            best = hits[0].score
+            best_hit = hits[0]
+    evidence = assess_evidence(
+        best,
+        question=message,
+        best_chunk=best_hit,
+        text_hit_ids={hit.chunk_id for hit in text_hits},
+    )
     # A query variant whose nearest chunk is below the evidence bar found nothing; its
     # ranking is noise and would dilute the variants that did (pure Hinglish: the raw
     # message ranks sarees first at 0.22 while its English rendering finds refunds at 0.8).
+    # When the keyword fallback opens the gate, keep every variant: none reached 0.37.
     informative = [hits for hits in vector_lists if hits and hits[0].score >= MIN_SIMILARITY]
     return Retrieval(
         chunks=fuse(informative or vector_lists, text_hits)[:CONTEXT_CHUNKS],
         best_similarity=best,
         text_matches=len(text_hits),
-        evidence=assess_evidence(best),
+        evidence=evidence,
     )

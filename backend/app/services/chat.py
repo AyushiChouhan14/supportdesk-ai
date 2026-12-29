@@ -94,6 +94,7 @@ REPLY_IN_PROGRESS = "A reply is already being written in this conversation"
 NOTHING_TO_RETRY = "There's no question to answer again yet"
 AGENT_REPLIED = "Our support team has already replied here. Send a new message instead."
 REPLY_FAILED = "Sorry, I couldn't finish this reply. Please try again."
+REPLY_BUSY = "The assistant is busy right now. Please try again later."
 
 GREETING_REPLY = {
     Language.ENGLISH: (
@@ -747,7 +748,9 @@ async def _answer_from_documents(
     stream = llm.stream(messages, reply.stats)
     opening = _Opening()
     grounding = Grounding.build(
-        [f"{s.title}\n{s.heading or ''}\n{s.content}" for s in sources], turn.question
+        [f"{s.title}\n{s.heading or ''}\n{s.content}" for s in sources],
+        turn.question,
+        dates=reply.facts.dates,
     )
     gate = reply.gate(orders=False, delivery=about_order, grounding=grounding)
     held = ""
@@ -1016,9 +1019,8 @@ async def run_turn(
     except LlmError as exc:
         logger.warning("chat reply failed", extra={"error_type": type(exc).__name__})
         message = await reply.save(MessageStatus.FAILED)
-        yield ChatEvent(
-            "error", {"detail": REPLY_FAILED, "message": message.model_dump(mode="json")}
-        )
+        detail = REPLY_BUSY if exc.status_code == 429 else REPLY_FAILED
+        yield ChatEvent("error", {"detail": detail, "message": message.model_dump(mode="json")})
     except Exception:
         logger.exception("chat reply failed")
         failed: MessageOut | None = None
