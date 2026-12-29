@@ -133,6 +133,14 @@ Failures from that run, listed in full in the report: a computed last-return dat
 
 `en-01` and `hg-10` were addressed in `a87ce8a`. The 50-question score was not re-measured after that change. Some similar Hinglish questions are still refused, for example `new-hg-a1`.
 
+## Load test
+
+`make loadtest` sends 100 customers at once against a local API on port 8010. The run uses the mock LLM, the real embedding model, a separate `*_load` database and Redis database 13. It never calls Groq. Each user signs in, opens a conversation and asks `Can I return innerwear?`. Details are in [`docs/LOADTEST.md`](docs/LOADTEST.md). The figures below are from one local run on this machine, with one API process.
+
+All 100 users share `127.0.0.1`. With the default limits (30 login attempts per IP per 15 minutes, 300 API requests per IP per minute), **71 of 100 users failed with HTTP 429** at login. The warmup sign-in used one of the 30 slots, so 29 users completed. Successful chats in that burst had p50 **312 ms** and p95 **532 ms**. Across every user, including the 429s, end-to-end p50 was **1090 ms** and p95 **1512 ms**.
+
+The second burst raised two per-IP limits for that process only: `LOGIN_IP_MAX_ATTEMPTS=1000` and `API_REQUESTS_PER_IP_PER_MINUTE=10000`. Those values are not the app defaults. Per-customer chat limits stayed at 20 messages per 5 minutes. **Error rate was 0%**. Login p50 / p95 was **1561 ms / 3130 ms**. Chat p50 / p95 was **1039 ms / 2063 ms**. End-to-end p50 / p95 was **3731 ms / 4374 ms**. No rate limit was hit. This run measures the mock LLM and local CPU, not a hosted model or many client addresses.
+
 ## Limitations
 
 - The app is not publicly deployed. A production Compose stack exists in the repo. Whole-stack memory was about 1.85 GiB total in a local arm64 Docker trial, and it is not yet measured on a server. The full Caddy → Next.js → API client-IP chain has not been tested in containers, and nothing backs up Postgres or the upload bucket yet.
@@ -144,6 +152,7 @@ Failures from that run, listed in full in the report: a computed last-return dat
 - Widget sign-in on a store's own domain lasts until the page is closed, because the refresh cookie is `SameSite=Strict`.
 - Local setup defaults to the mock LLM, which quotes a policy sentence and is for running the flow offline. The evaluation numbers above used a real model.
 - Playwright covers the UI against a mocked API. Backend pytest uses a real PostgreSQL database.
+- The 100-user load test used one local API process, the mock LLM and one client IP. It does not measure Groq, Caddy or many networks.
 
 ## Documentation
 
@@ -159,6 +168,7 @@ Failures from that run, listed in full in the report: a computed last-return dat
 | [Admin dashboard](docs/metrics.md) | How each number is counted, date ranges in India time, cost estimates, the metrics API |
 | [Chat widget](docs/widget.md) | Embedding, guest sessions, allowed sites and CSP, sign-in inside the widget, abuse limits and the daily budget, the local demo |
 | [Evaluation results](docs/RESULTS.md) | The 50-question run, chunking comparison, attack tests and every saved failure |
+| [Load test](docs/LOADTEST.md) | 100 concurrent mock-LLM users, default per-IP limits and a raised-limit run |
 | [Deployment](docs/deployment.md) | The production Docker stack, a local trial of that stack, client IPs behind proxies, S3 uploads, security headers, budgets and limits, demo mode, sizing |
 | [Hosting options](docs/hosting.md) | Where it fits, with each host's current limits and the embedding model's memory |
 | [Specification](docs/SPEC.md) and [agent rules](AGENTS.md) | The product spec and the project's non-negotiable rules |

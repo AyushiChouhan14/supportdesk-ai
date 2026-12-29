@@ -5,7 +5,7 @@ COMPOSE := docker compose
 # Each worker process loads its own copy of the embedding model (about 0.5 GB).
 WORKER := $(BIN)/celery -A app.workers.celery_app worker --loglevel=INFO -Q celery,documents --concurrency 2
 
-.PHONY: env install up down wait-db dev worker test test-backend test-frontend lint build migrate seed widget-demo eval-setup eval-retrieval eval-trial eval-questions eval-attacks eval-report
+.PHONY: env install up down wait-db dev worker test test-backend test-frontend lint build migrate seed widget-demo eval-setup eval-retrieval eval-trial eval-questions eval-attacks eval-report loadtest
 
 EVAL := cd backend && $(BIN)/python -m evaluation
 
@@ -85,3 +85,7 @@ eval-attacks: wait-db
 
 eval-report:
 	$(EVAL) report
+
+# 100 concurrent mock-LLM users on a separate *_load database. Writes docs/LOADTEST.md.
+loadtest: wait-db
+	cd backend && $(BIN)/python -m loadtest

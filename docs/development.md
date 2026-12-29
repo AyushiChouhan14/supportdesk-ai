@@ -93,6 +93,7 @@ make lint       # ruff check + ruff format --check + eslint + tsc --noEmit
 make build      # next build
 make migrate    # alembic upgrade head
 make seed       # load the demo tenants (refuses when APP_ENV=production)
+make loadtest   # 100 concurrent mock-LLM users on a separate *_load database
 ```
 
 Run pieces directly:
