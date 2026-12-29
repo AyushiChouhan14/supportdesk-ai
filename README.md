@@ -173,6 +173,7 @@ The second burst raised two per-IP limits for that process only: `LOGIN_IP_MAX_A
 | [Chat widget](docs/widget.md) | Embedding, guest sessions, allowed sites and CSP, sign-in inside the widget, abuse limits and the daily budget, the local demo |
 | [Evaluation results](docs/RESULTS.md) | The 50-question run, chunking comparison, attack tests and every saved failure |
 | [Load test](docs/LOADTEST.md) | 100 concurrent mock-LLM users, default per-IP limits and a raised-limit run |
+| [Commit ID map](docs/COMMIT-MAP.md) | Old commit IDs quoted in the README and docs, and the IDs after the history rewrite |
 | [Deployment](docs/deployment.md) | The production Docker stack, a local trial of that stack, client IPs behind proxies, S3 uploads, security headers, budgets and limits, demo mode, sizing |
 | [Hosting options](docs/hosting.md) | Where it fits, with each host's current limits and the embedding model's memory |
 | [Specification](docs/SPEC.md) and [agent rules](AGENTS.md) | The product spec and the project's non-negotiable rules |
