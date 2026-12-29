@@ -71,6 +71,14 @@
       "commit": "42db33e5bcfda6f2e8ba36b242651501e0822988",
       "dirty": false,
       "fingerprint": null
+    },
+    {
+      "session": 2,
+      "started_at": "2026-12-29T07:00:42+00:00",
+      "model": "openai/gpt-oss-120b",
+      "commit": "8519ddd6d4451790e57cc4dde11c3e99ebe774e5",
+      "dirty": false,
+      "fingerprint": null
     }
   ]
 }
