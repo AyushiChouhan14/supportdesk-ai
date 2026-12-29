@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 !.env.prod.example
+!.env.prod.local-trial.example
 !**/.env.example
 node_modules/
 .next/

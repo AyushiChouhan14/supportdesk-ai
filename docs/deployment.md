@@ -28,12 +28,27 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm api python -m app.db.seed   # demo data only
 ```
 
-- Only Caddy publishes ports. With `SITE_ADDRESS` set to a domain, Caddy gets and renews a certificate itself; `:80` serves plain HTTP for a local trial.
-- Every container is read-only with all Linux capabilities dropped and `no-new-privileges`, except where a service needs a few back (Postgres and Redis switch user at start-up). Both app images run as a non-root user.
+- Only Caddy publishes ports. With `SITE_ADDRESS` set to a domain, Caddy gets and renews a certificate itself; `:80` serves plain HTTP.
+- Every container is read-only with all Linux capabilities dropped and `no-new-privileges`, except where a service needs a few back. Postgres and Redis switch user at start-up. Redis also needs `CHOWN`, `DAC_OVERRIDE` and `FOWNER` so that, after the first start, its entrypoint can still read and chown `/data` once that directory is owned by the redis user. Both app images run as a non-root user.
 - `migrate` runs `alembic upgrade head` once before the API and worker start.
 - The backend image holds the embedding model at a pinned revision (`EMBEDDING_MODEL_REVISION`), with `HF_HUB_OFFLINE=1`, so nothing is fetched from Hugging Face at run time and vectors can't change silently. Changing the model means re-embedding every document.
 - Interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are off when `APP_ENV=production`.
 - Add `--profile local-s3` to try the stack with an in-memory S3 server (moto) instead of a real bucket. It loses everything on restart, so never use it for real data.
+
+## Local trial
+
+`LLM_PROVIDER=mock` is refused when `APP_ENV=production`. To run this Compose stack on a laptop with no LLM provider, copy [`.env.prod.local-trial.example`](../.env.prod.local-trial.example) instead of `.env.prod`. That file sets `APP_ENV=development`, the mock LLM, local S3, plain HTTP on port 18080, and dummy-secret placeholders. Use a separate Compose project name so the trial volumes stay apart from a real production stack, and never put this file on a public host.
+
+```bash
+cp .env.prod.local-trial.example .env.prod.local-trial   # then replace every change-me
+docker compose -p sdlocaltrial -f docker-compose.prod.yml \
+  --env-file .env.prod.local-trial --profile local-s3 --profile demo up -d --build
+docker compose -p sdlocaltrial -f docker-compose.prod.yml \
+  --env-file .env.prod.local-trial --profile local-s3 --profile demo \
+  run --rm api python -m app.db.seed
+```
+
+Open http://localhost:18080. Health is `/api/health` and `/api/ready`. Tear the trial down with the same `docker compose` arguments and `down -v`.
 
 ## Client IPs and rate limits
 
@@ -42,6 +57,8 @@ The per-IP limits (sign-in, widget sessions, guest messages and the general API 
 1. **Caddy** overwrites `X-Forwarded-For` with the address that connected to it (`header_up X-Forwarded-For {remote_host}`), so whatever a client sent is discarded.
 2. **Next.js** passes that header through its `/api` rewrite unchanged.
 3. **The API** believes `X-Forwarded-For` only from addresses in `TRUSTED_PROXY_IPS`. Compose sets this to the Next.js container's fixed address (`WEB_IP`). The API then walks the header from the right and takes the first address that isn't a trusted proxy (`app/core/client_ip.py`).
+
+The Compose network uses `APP_SUBNET` (default `172.30.80.0/24`). Docker assigns every container except Next.js an address from `APP_IP_RANGE` (default `172.30.80.128/25`). `WEB_IP` (default `172.30.80.10`) stays inside the subnet and outside that range, so a restart cannot give Next.js's address to another service. If you change the subnet, change `APP_IP_RANGE` and `WEB_IP` with it, and keep `WEB_IP` outside the automatic range.
 
 Rules that keep this safe:
 

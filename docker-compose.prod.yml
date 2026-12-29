@@ -6,6 +6,7 @@
 #
 # Add --profile local-s3 to run a throwaway S3 server (moto) instead of a real bucket, and
 # --profile demo (with DEMO_MODE=true) to run the scheduler for the nightly demo reset.
+# For a local trial with the mock LLM, use .env.prod.local-trial.example (APP_ENV=development).
 # See docs/deployment.md.
 
 name: supportdesk
@@ -179,7 +180,9 @@ services:
   redis:
     <<: *hardening
     image: redis:7.4.12
-    cap_add: [SETGID, SETUID]
+    # Switch user at start-up, and after the first start read and chown the data
+    # directory once it is owned by the redis user (mode 700).
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     # Celery's queue lives here, so Redis must refuse writes rather than drop keys.
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     volumes:
@@ -232,7 +235,10 @@ networks:
   app:
     ipam:
       config:
+        # Automatic addresses come from ip_range only. WEB_IP stays outside that
+        # range so a restart cannot give Next.js's fixed address to another service.
         - subnet: ${APP_SUBNET:-172.30.80.0/24}
+          ip_range: ${APP_IP_RANGE:-172.30.80.128/25}
 
 volumes:
   pgdata:

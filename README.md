@@ -123,7 +123,7 @@ The first chat question and the first document are slower because the embedding 
 | [Returns and exchanges](docs/actions.md) | Proposals, Confirm and idempotency keys, approval locks and rechecks, stock, audit log, endpoints |
 | [Admin dashboard](docs/metrics.md) | How each number is counted, date ranges in India time, cost estimates, the metrics API |
 | [Chat widget](docs/widget.md) | Embedding, guest sessions, allowed sites and CSP, sign-in inside the widget, abuse limits and the daily budget, the local demo |
-| [Deployment](docs/deployment.md) | The production Docker stack, client IPs behind proxies, S3 uploads, security headers, budgets and limits, demo mode, sizing |
+| [Deployment](docs/deployment.md) | The production Docker stack, a local trial of that stack, client IPs behind proxies, S3 uploads, security headers, budgets and limits, demo mode, sizing |
 | [Hosting options](docs/hosting.md) | Where it fits, with each host's current limits and the embedding model's memory |
 | [Specification](docs/SPEC.md) and [agent rules](AGENTS.md) | The product spec and the project's non-negotiable rules |
 
