@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     login_max_failures: int = 5
     login_ip_max_attempts: int = 30
     login_window_seconds: int = 15 * 60
+    # Argon2 is CPU- and memory-heavy. Hash and verify run in a thread pool, and this
+    # caps how many of those jobs run at once so a login burst cannot pin every core.
+    password_hash_max_concurrency: int = Field(4, ge=1)
 
     tenant_signup_enabled: bool = True
 

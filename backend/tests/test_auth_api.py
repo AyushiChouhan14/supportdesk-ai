@@ -1,10 +1,11 @@
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.helpers import (
     PASSWORD,
@@ -22,8 +23,9 @@ from app.core.config import get_settings
 from app.core.redis import get_redis
 from app.core.roles import Role
 from app.core.security import create_access_token, hash_refresh_token, new_refresh_token
+from app.db.session import SessionLocal
 from app.main import app
-from app.models import RefreshToken, User
+from app.models import RefreshToken, Tenant, User
 from app.repositories import refresh_tokens
 
 INVALID_CREDENTIALS = {"detail": "Invalid tenant, email or password"}
@@ -226,6 +228,40 @@ async def test_successful_login_resets_failure_count(client: httpx.AsyncClient, 
     for _ in range(max_failures - 1):
         await login(client, "store-a", "shopper@example.com", "wrong-pass-1")
     assert (await login(client, "store-a", "shopper@example.com")).status_code == 200
+
+
+async def test_concurrent_failures_cannot_exceed_the_account_limit(
+    redis_client: Redis,
+) -> None:
+    slug = f"lock-{uuid.uuid4().hex[:10]}"
+    email = "shopper@example.com"
+    async with SessionLocal() as session:
+        tenant = await make_tenant(session, slug)
+        await make_user(session, tenant, email, Role.CUSTOMER)
+        await session.commit()
+        tenant_id = tenant.id
+
+    app.dependency_overrides[get_redis] = lambda: redis_client
+    transport = httpx.ASGITransport(app=app)
+    attempts = get_settings().login_max_failures + 10
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as concurrent:
+            responses = await asyncio.gather(
+                *[login(concurrent, slug, email, "wrong-pass-1") for _ in range(attempts)]
+            )
+        statuses = [response.status_code for response in responses]
+        assert statuses.count(401) == get_settings().login_max_failures
+        assert statuses.count(429) == 10
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as concurrent:
+            blocked = await login(concurrent, slug, email)
+            assert blocked.status_code == 429
+            still_ok = await login(concurrent, slug, "other@example.com")
+            assert still_ok.status_code == 401
+    finally:
+        app.dependency_overrides.clear()
+        async with SessionLocal() as session:
+            await session.execute(delete(Tenant).where(Tenant.id == tenant_id))
+            await session.commit()
 
 
 async def test_too_many_attempts_from_one_ip_are_blocked(client: httpx.AsyncClient, store) -> None:

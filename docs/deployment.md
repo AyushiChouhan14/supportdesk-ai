@@ -67,7 +67,7 @@ Rules that keep this safe:
 - IPv4 addresses that Node writes as `::ffff:a.b.c.d` are unmapped first. IPv6 clients are counted per `/64`, because one subscriber usually owns a whole `/64`.
 - If per-IP limits are dodged anyway, the per-store guest limit and the daily token budgets still cap spending.
 
-Tested: unit tests for the resolver, a test against a real uvicorn server that a spoofed header from an untrusted peer is ignored, and per-client limits behind a trusted proxy. **Not yet tested:** the full Caddy → Next.js → API chain in containers. Local Compose trials checked health, streaming and restarts; they did not send a spoofed `X-Forwarded-For` through that chain.
+Tested: unit tests for the resolver, a test against a real uvicorn server that a spoofed header from an untrusted peer is ignored, and per-client limits behind a trusted proxy. A local Compose trial with the mock LLM also sent spoofed `X-Forwarded-For` headers through Caddy. Login allowed 30 attempts and then returned 429, both with no spoofed header and with a new spoofed address on every request. The API limit likewise returned 429 on request 301. The spoofed headers did not bypass those per-IP limits.
 
 ## Uploads on separate hosts
 

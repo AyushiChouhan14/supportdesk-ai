@@ -20,6 +20,68 @@ def _ip_key(client_ip: str) -> str:
     return f"rl:login:ip:{client_ip}"
 
 
+def _pending_key(tenant_slug: str, email: str) -> str:
+    digest = hashlib.sha256(f"{tenant_slug}\x00{email.lower()}".encode()).hexdigest()
+    return f"rl:login:pending:{digest}"
+
+
+# Reserve one in-flight login against LOGIN_MAX_FAILURES. Concurrent attempts cannot all
+# pass a GET-then-INCR check: failures already recorded plus attempts still verifying
+# must stay within the cap. Returns {allowed (0/1), retry_after_seconds}.
+_RESERVE_LOGIN = """
+local failures = tonumber(redis.call('GET', KEYS[1]) or '0')
+local max_failures = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+if failures >= max_failures then
+  local ttl = redis.call('TTL', KEYS[1])
+  if ttl < 0 then ttl = window end
+  return {0, ttl}
+end
+local pending = redis.call('INCR', KEYS[2])
+if pending == 1 then
+  redis.call('EXPIRE', KEYS[2], window)
+end
+if failures + pending > max_failures then
+  redis.call('DECR', KEYS[2])
+  local ttl = redis.call('TTL', KEYS[1])
+  if ttl < 0 then ttl = redis.call('TTL', KEYS[2]) end
+  if ttl < 0 then ttl = window end
+  return {0, ttl}
+end
+return {1, 0}
+"""
+
+_RECORD_FAILURE = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+local pending = redis.call('DECR', KEYS[2])
+if pending < 0 then
+  redis.call('SET', KEYS[2], 0)
+  redis.call('EXPIRE', KEYS[2], ARGV[1])
+end
+return count
+"""
+
+_RELEASE_SLOT = """
+local pending = redis.call('DECR', KEYS[1])
+if pending < 0 then
+  redis.call('SET', KEYS[1], 0)
+end
+return pending
+"""
+
+_CLEAR_FAILURES = """
+redis.call('DEL', KEYS[1])
+local pending = redis.call('DECR', KEYS[2])
+if pending < 0 then
+  redis.call('SET', KEYS[2], 0)
+end
+return pending
+"""
+
+
 async def _increment(redis: Redis, key: str, window: int) -> tuple[int, int]:
     async with redis.pipeline(transaction=True) as pipe:
         pipe.incr(key)
@@ -49,10 +111,16 @@ async def check_login_allowed(
         if ip_count > settings.login_ip_max_attempts:
             raise RateLimitedError(ip_ttl)
 
-        account_key = _account_key(tenant_slug, email)
-        failures = await redis.get(account_key)
-        if failures is not None and int(failures) >= settings.login_max_failures:
-            raise RateLimitedError(await redis.ttl(account_key))
+        allowed, retry_after = await redis.eval(
+            _RESERVE_LOGIN,
+            2,
+            _account_key(tenant_slug, email),
+            _pending_key(tenant_slug, email),
+            settings.login_max_failures,
+            settings.login_window_seconds,
+        )
+        if int(allowed) == 0:
+            raise RateLimitedError(int(retry_after))
     except RedisError as exc:
         raise _unavailable(exc) from exc
 
@@ -61,14 +129,33 @@ async def record_login_failure(
     redis: Redis, settings: Settings, *, tenant_slug: str, email: str
 ) -> None:
     try:
-        await _increment(redis, _account_key(tenant_slug, email), settings.login_window_seconds)
+        await redis.eval(
+            _RECORD_FAILURE,
+            2,
+            _account_key(tenant_slug, email),
+            _pending_key(tenant_slug, email),
+            settings.login_window_seconds,
+        )
     except RedisError as exc:
         raise _unavailable(exc) from exc
 
 
 async def clear_login_failures(redis: Redis, *, tenant_slug: str, email: str) -> None:
     try:
-        await redis.delete(_account_key(tenant_slug, email))
+        await redis.eval(
+            _CLEAR_FAILURES,
+            2,
+            _account_key(tenant_slug, email),
+            _pending_key(tenant_slug, email),
+        )
+    except RedisError as exc:
+        raise _unavailable(exc) from exc
+
+
+async def release_login_slot(redis: Redis, *, tenant_slug: str, email: str) -> None:
+    """Drop an in-flight reservation when login ends without recording success or failure."""
+    try:
+        await redis.eval(_RELEASE_SLOT, 1, _pending_key(tenant_slug, email))
     except RedisError as exc:
         raise _unavailable(exc) from exc
 

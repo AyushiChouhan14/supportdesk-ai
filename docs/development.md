@@ -34,7 +34,7 @@ docker-compose.yml  pgvector/pgvector:pg16 + Redis
 - Node.js 22
 - Docker Desktop (or Docker Engine + Compose)
 
-Postgres is published on host port **54320** (not 5432) so it never collides with a locally installed Postgres.
+Postgres is published on **127.0.0.1:54320** (not 5432) so it never collides with a locally installed Postgres. Redis is published on **127.0.0.1:6379**. Both stay on localhost.
 
 ## First-time setup
 

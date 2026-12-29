@@ -1,6 +1,8 @@
+import asyncio
 import hashlib
 import secrets
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -18,6 +20,8 @@ ACCESS_TOKEN_TYPE = "access"
 
 _password_hasher = PasswordHasher()
 _DUMMY_HASH = _password_hasher.hash("timing-equaliser-not-a-real-password")
+_password_slots: asyncio.Semaphore | None = None
+_password_loop: asyncio.AbstractEventLoop | None = None
 
 
 def hash_password(password: str) -> str:
@@ -34,6 +38,40 @@ def verify_password(password: str, password_hash: str) -> bool:
 def verify_dummy_password(password: str) -> None:
     """Spend the same time as a real check so unknown users can't be detected by timing."""
     verify_password(password, _DUMMY_HASH)
+
+
+def reset_password_hash_slots() -> None:
+    """Drop the cached semaphore. Tests use this after changing the concurrency limit."""
+    global _password_slots, _password_loop
+    _password_slots = None
+    _password_loop = None
+
+
+def _password_semaphore() -> asyncio.Semaphore:
+    global _password_slots, _password_loop
+    loop = asyncio.get_running_loop()
+    if _password_slots is None or _password_loop is not loop:
+        _password_slots = asyncio.Semaphore(get_settings().password_hash_max_concurrency)
+        _password_loop = loop
+    return _password_slots
+
+
+async def _run_password_job[T](fn: Callable[..., T], *args: object) -> T:
+    """Argon2 must not run on the event loop: one hash would stall every other request."""
+    async with _password_semaphore():
+        return await asyncio.to_thread(fn, *args)
+
+
+async def hash_password_async(password: str) -> str:
+    return await _run_password_job(hash_password, password)
+
+
+async def verify_password_async(password: str, password_hash: str) -> bool:
+    return await _run_password_job(verify_password, password, password_hash)
+
+
+async def verify_dummy_password_async(password: str) -> None:
+    await _run_password_job(verify_dummy_password, password)
 
 
 def password_needs_rehash(password_hash: str) -> bool:

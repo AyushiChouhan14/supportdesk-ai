@@ -13,13 +13,13 @@ from app.core.errors import AuthenticationError, ConflictError, NotFoundError, P
 from app.core.roles import Role
 from app.core.security import (
     create_access_token,
-    hash_password,
+    hash_password_async,
     hash_refresh_token,
     new_refresh_token,
     parse_refresh_token,
     password_needs_rehash,
-    verify_dummy_password,
-    verify_password,
+    verify_dummy_password_async,
+    verify_password_async,
 )
 from app.models import Tenant, User
 from app.repositories import refresh_tokens, tenants, users
@@ -106,7 +106,7 @@ async def register_tenant(
             session,
             tenant_id=tenant.id,
             email=data.email,
-            password_hash=hash_password(data.password),
+            password_hash=await hash_password_async(data.password),
             role=Role.ADMIN,
         )
     except IntegrityError as exc:
@@ -127,7 +127,7 @@ async def _create_user(
             session,
             tenant_id=tenant_id,
             email=email,
-            password_hash=hash_password(password),
+            password_hash=await hash_password_async(password),
             role=role,
         )
     except IntegrityError as exc:
@@ -161,23 +161,30 @@ async def login(
 ) -> IssuedSession:
     limiter_args = {"tenant_slug": data.tenant_slug, "email": data.email}
     await rate_limit.check_login_allowed(redis, settings, client_ip=client_ip, **limiter_args)
+    finished = False
+    try:
+        tenant = await tenants.get_by_slug(session, data.tenant_slug)
+        user = await users.get_by_email(session, tenant.id, data.email) if tenant else None
+        if tenant is None or user is None:
+            await verify_dummy_password_async(data.password)
+            await rate_limit.record_login_failure(redis, settings, **limiter_args)
+            finished = True
+            raise AuthenticationError(INVALID_CREDENTIALS)
+        if not await verify_password_async(data.password, user.password_hash):
+            await rate_limit.record_login_failure(redis, settings, **limiter_args)
+            finished = True
+            raise AuthenticationError(INVALID_CREDENTIALS)
 
-    tenant = await tenants.get_by_slug(session, data.tenant_slug)
-    user = await users.get_by_email(session, tenant.id, data.email) if tenant else None
-    if tenant is None or user is None:
-        verify_dummy_password(data.password)
-        await rate_limit.record_login_failure(redis, settings, **limiter_args)
-        raise AuthenticationError(INVALID_CREDENTIALS)
-    if not verify_password(data.password, user.password_hash):
-        await rate_limit.record_login_failure(redis, settings, **limiter_args)
-        raise AuthenticationError(INVALID_CREDENTIALS)
-
-    await rate_limit.clear_login_failures(redis, **limiter_args)
-    if password_needs_rehash(user.password_hash):
-        user.password_hash = hash_password(data.password)
-    issued, _ = await _issue_session(session, settings, tenant=tenant, user=user)
-    await session.commit()
-    return issued
+        await rate_limit.clear_login_failures(redis, **limiter_args)
+        finished = True
+        if password_needs_rehash(user.password_hash):
+            user.password_hash = await hash_password_async(data.password)
+        issued, _ = await _issue_session(session, settings, tenant=tenant, user=user)
+        await session.commit()
+        return issued
+    finally:
+        if not finished:
+            await rate_limit.release_login_slot(redis, **limiter_args)
 
 
 async def refresh(

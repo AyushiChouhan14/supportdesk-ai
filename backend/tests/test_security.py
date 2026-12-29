@@ -1,5 +1,8 @@
+import asyncio
 import base64
 import json
+import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -7,16 +10,20 @@ import jwt
 import pytest
 from pydantic import ValidationError
 
+from app.core import security
 from app.core.config import Settings, get_settings
 from app.core.security import (
     InvalidTokenError,
     create_access_token,
     decode_access_token,
     hash_password,
+    hash_password_async,
     hash_refresh_token,
     new_refresh_token,
     parse_refresh_token,
+    reset_password_hash_slots,
     verify_password,
+    verify_password_async,
 )
 
 
@@ -29,6 +36,70 @@ def test_passwords_are_hashed_with_argon2id() -> None:
 
 def test_verify_password_rejects_garbage_hash() -> None:
     assert not verify_password("anything", "not-a-hash")
+
+
+async def test_async_password_helpers_match_the_sync_ones() -> None:
+    hashed = await hash_password_async("a-long-password-123")
+    assert hashed.startswith("$argon2id$")
+    assert await verify_password_async("a-long-password-123", hashed)
+    assert not await verify_password_async("wrong-password-123", hashed)
+
+
+async def test_password_hashing_does_not_block_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = threading.Event()
+
+    def slow_hash(password: str) -> str:
+        started.set()
+        time.sleep(0.2)
+        return "hashed"
+
+    monkeypatch.setattr(security, "hash_password", slow_hash)
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while not started.wait(timeout=0):
+            await asyncio.sleep(0)
+        deadline = time.perf_counter() + 0.15
+        while time.perf_counter() < deadline:
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    await asyncio.gather(hash_password_async("secret"), ticker())
+    assert ticks >= 5
+
+
+async def test_password_hashing_respects_the_concurrency_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def tracking_hash(password: str) -> str:
+        nonlocal current, peak
+        with guard:
+            current += 1
+            peak = max(peak, current)
+        time.sleep(0.05)
+        with guard:
+            current -= 1
+        return "hashed"
+
+    monkeypatch.setattr(
+        security,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"password_hash_max_concurrency": 2}),
+    )
+    monkeypatch.setattr(security, "hash_password", tracking_hash)
+    reset_password_hash_slots()
+    try:
+        await asyncio.gather(*[hash_password_async(f"password-{index}") for index in range(6)])
+    finally:
+        reset_password_hash_slots()
+    assert peak == 2
 
 
 def _claims() -> dict[str, uuid.UUID | str]:
