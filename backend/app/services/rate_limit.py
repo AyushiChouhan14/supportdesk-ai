@@ -73,6 +73,26 @@ async def clear_login_failures(redis: Redis, *, tenant_slug: str, email: str) ->
         raise _unavailable(exc) from exc
 
 
+API_RATE_LIMITED = "Too many requests from your network. Please wait a minute."
+API_WINDOW_SECONDS = 60
+
+
+async def check_api_request_allowed(redis: Redis, settings: Settings, *, client_ip: str) -> None:
+    """A ceiling on all requests from one address. Fails open: an outage of the limiter
+    shouldn't take the site down, and the limits that guard sign-in and LLM spend fail
+    closed on their own."""
+    limit = settings.api_requests_per_ip_per_minute
+    if limit == 0:
+        return
+    try:
+        count, ttl = await _increment(redis, f"rl:api:ip:{client_ip}", API_WINDOW_SECONDS)
+    except RedisError as exc:
+        logger.warning("api rate limiter unavailable", extra={"error_type": type(exc).__name__})
+        return
+    if count > limit:
+        raise RateLimitedError(ttl, API_RATE_LIMITED)
+
+
 CHAT_RATE_LIMITED = "You're sending messages too quickly. Please wait a moment."
 
 

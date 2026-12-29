@@ -90,6 +90,7 @@ The browser only talks to Next.js, which forwards `/api/*` to FastAPI. The chat 
 | AI | Any OpenAI-compatible chat API, `paraphrase-multilingual-MiniLM-L12-v2` embeddings, deterministic mock provider |
 | Quality | pytest, Playwright, ruff, ESLint, `tsc`, GitHub Actions |
 | Local infrastructure | Docker Compose (PostgreSQL and Redis) |
+| Production | Docker Compose with Caddy, an S3-compatible bucket for uploads ([details](docs/deployment.md)) |
 
 ## Quick start
 
@@ -122,11 +123,12 @@ The first chat question and the first document are slower because the embedding 
 | [Returns and exchanges](docs/actions.md) | Proposals, Confirm and idempotency keys, approval locks and rechecks, stock, audit log, endpoints |
 | [Admin dashboard](docs/metrics.md) | How each number is counted, date ranges in India time, cost estimates, the metrics API |
 | [Chat widget](docs/widget.md) | Embedding, guest sessions, allowed sites and CSP, sign-in inside the widget, abuse limits and the daily budget, the local demo |
-| [Before deployment](docs/deployment.md) | What to change before running it anywhere shared |
+| [Deployment](docs/deployment.md) | The production Docker stack, client IPs behind proxies, S3 uploads, security headers, budgets and limits, demo mode, sizing |
+| [Hosting options](docs/hosting.md) | Where it fits, with each host's current limits and the embedding model's memory |
 | [Specification](docs/SPEC.md) and [agent rules](AGENTS.md) | The product spec and the project's non-negotiable rules |
 
 ## Planned
 
 From the [specification](docs/SPEC.md), not built yet:
 
-- **Production hardening.** The changes listed in [Before deployment](docs/deployment.md).
+- **Production hardening.** The items under "Still to do" in [Deployment](docs/deployment.md).

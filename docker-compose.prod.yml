@@ -1,0 +1,241 @@
+# Production-style stack: Caddy -> Next.js -> FastAPI, a Celery worker, Postgres and Redis.
+# Only Caddy is published. Settings come from an env file (see .env.prod.example):
+#
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm api python -m app.db.seed
+#
+# Add --profile local-s3 to run a throwaway S3 server (moto) instead of a real bucket, and
+# --profile demo (with DEMO_MODE=true) to run the scheduler for the nightly demo reset.
+# See docs/deployment.md.
+
+name: supportdesk
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+
+x-backend: &backend
+  <<: *hardening
+  image: supportdesk-backend:${IMAGE_TAG:-local}
+  build:
+    context: ./backend
+  networks: [app]
+  environment: &backend-env
+    APP_ENV: ${APP_ENV:-production}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
+    DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}}
+    REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/1}
+    CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/2}
+    # Same origin through Caddy, so no cross-origin browser calls need allowing.
+    CORS_ORIGINS: ${CORS_ORIGINS:-}
+    REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-true}
+    TENANT_SIGNUP_ENABLED: ${TENANT_SIGNUP_ENABLED:-false}
+    # Next.js is the only proxy the API believes; Caddy has already replaced whatever
+    # X-Forwarded-For the client sent.
+    TRUSTED_PROXY_IPS: ${WEB_IP:-172.30.80.10}
+    STORAGE_BACKEND: s3
+    S3_BUCKET: ${S3_BUCKET:?set S3_BUCKET}
+    S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+    S3_REGION: ${S3_REGION:-us-east-1}
+    S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+    S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+    S3_KEY_PREFIX: ${S3_KEY_PREFIX:-}
+    S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-false}
+    LLM_PROVIDER: ${LLM_PROVIDER:?set LLM_PROVIDER}
+    LLM_BASE_URL: ${LLM_BASE_URL:-}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    LLM_MODEL: ${LLM_MODEL:-}
+    LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
+    LLM_FALLBACK_BASE_URL: ${LLM_FALLBACK_BASE_URL:-}
+    LLM_FALLBACK_API_KEY: ${LLM_FALLBACK_API_KEY:-}
+    LLM_MOCK_TOKEN_DELAY_SECONDS: ${LLM_MOCK_TOKEN_DELAY_SECONDS:-0.03}
+    LLM_INPUT_PRICE_PAISE_PER_MILLION: ${LLM_INPUT_PRICE_PAISE_PER_MILLION:-}
+    LLM_OUTPUT_PRICE_PAISE_PER_MILLION: ${LLM_OUTPUT_PRICE_PAISE_PER_MILLION:-}
+    # Daily token caps (India time). Blank means no cap; 0 turns the assistant off.
+    LLM_DAILY_TOKEN_BUDGET: ${LLM_DAILY_TOKEN_BUDGET:-}
+    LLM_DAILY_TOKEN_BUDGET_PER_STORE: ${LLM_DAILY_TOKEN_BUDGET_PER_STORE:-}
+    WIDGET_GUEST_DAILY_TOKEN_BUDGET: ${WIDGET_GUEST_DAILY_TOKEN_BUDGET:-200000}
+    API_REQUESTS_PER_IP_PER_MINUTE: ${API_REQUESTS_PER_IP_PER_MINUTE:-300}
+    # Public demo: no new accounts, capped uploads, nightly reset (needs the beat service).
+    DEMO_MODE: ${DEMO_MODE:-false}
+    DEMO_MAX_DOCUMENTS_PER_STORE: ${DEMO_MAX_DOCUMENTS_PER_STORE:-20}
+    DEMO_UPLOADS_PER_STORE_PER_DAY: ${DEMO_UPLOADS_PER_STORE_PER_DAY:-10}
+    SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-}
+
+services:
+  caddy:
+    <<: *hardening
+    image: caddy:2.11.9-alpine
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [app]
+    depends_on:
+      web:
+        condition: service_healthy
+
+  web:
+    <<: *hardening
+    image: supportdesk-web:${IMAGE_TAG:-local}
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://api:8000
+    tmpfs: [/tmp, /app/.next/cache]
+    networks:
+      app:
+        ipv4_address: ${WEB_IP:-172.30.80.10}
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      API_WORKERS: ${API_WORKERS:-1}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      s3-setup:
+        condition: service_completed_successfully
+        required: false
+
+  worker:
+    <<: *backend
+    command: >-
+      celery -A app.workers.celery_app worker --loglevel=INFO -Q celery,documents
+      --concurrency ${WORKER_CONCURRENCY:-1}
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping --destination celery@$$HOSTNAME --timeout 5 >/dev/null"]
+      interval: 30s
+      timeout: 15s
+      start_period: 60s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      s3-setup:
+        condition: service_completed_successfully
+        required: false
+
+  # Runs scheduled jobs (the nightly demo reset). Exactly one, or jobs run twice.
+  beat:
+    <<: *backend
+    profiles: [demo]
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "--loglevel=INFO", "--schedule", "/tmp/celerybeat-schedule"]
+    healthcheck:
+      disable: true
+    depends_on:
+      worker:
+        condition: service_healthy
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    <<: *hardening
+    image: pgvector/pgvector:1.0.0-pg16
+    # Postgres needs to own its files and switch user at start-up.
+    read_only: false
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    tmpfs: [/tmp, /var/run/postgresql]
+    networks: [app]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    <<: *hardening
+    image: redis:7.4.12
+    cap_add: [SETGID, SETUID]
+    # Celery's queue lives here, so Redis must refuse writes rather than drop keys.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Local stand-in for a real bucket: in memory, lost on restart. Never for real data.
+  s3:
+    <<: *hardening
+    profiles: [local-s3]
+    image: motoserver/moto:5.2.7
+    read_only: false
+    networks: [app]
+
+  s3-setup:
+    <<: *backend
+    profiles: [local-s3]
+    restart: "no"
+    healthcheck:
+      disable: true
+    command:
+      - python
+      - -c
+      - |
+        import time, boto3, botocore
+        from app.core.config import get_settings
+        from app.core.storage import get_storage
+        settings = get_settings()
+        client = get_storage(settings).client
+        for attempt in range(30):
+            try:
+                client.create_bucket(Bucket=settings.s3_bucket)
+                break
+            except client.exceptions.BucketAlreadyOwnedByYou:
+                break
+            except botocore.exceptions.EndpointConnectionError:
+                time.sleep(1)
+        else:
+            raise SystemExit("S3 server did not start")
+    depends_on:
+      s3:
+        condition: service_started
+
+networks:
+  app:
+    ipam:
+      config:
+        - subnet: ${APP_SUBNET:-172.30.80.0/24}
+
+volumes:
+  pgdata:
+  redis-data:
+  caddy-data:
+  caddy-config:

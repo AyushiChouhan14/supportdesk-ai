@@ -24,8 +24,10 @@ async def list_agents(admin: AdminUser, session: DbSession) -> list[AgentOut]:
 
 
 @router.post("/agents", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
-async def create_agent(body: CreateAgentRequest, admin: AdminUser, session: DbSession) -> AgentOut:
-    agent = await auth.create_agent(session, admin, body)
+async def create_agent(
+    body: CreateAgentRequest, admin: AdminUser, session: DbSession, settings: AppSettings
+) -> AgentOut:
+    agent = await auth.create_agent(session, settings, admin, body)
     return AgentOut(id=agent.id, email=agent.email, role=Role(agent.role))
 
 

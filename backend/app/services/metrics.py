@@ -24,6 +24,7 @@ from app.schemas.metrics import (
     FeedbackOut,
     GuestBudgetOut,
     LatencyOut,
+    LlmBudgetOut,
     MetricsOut,
     OutcomeCounts,
     QuestionsOut,
@@ -183,6 +184,10 @@ async def get_metrics(
         guest_budget=GuestBudgetOut(
             daily_tokens=settings.widget_guest_daily_token_budget,
             used_today=await repo.guest_tokens(session, today_window),
+        ),
+        llm_budget=LlmBudgetOut(
+            daily_tokens=settings.llm_daily_token_budget_per_store,
+            used_today=await repo.all_tokens(session, today_window),
         ),
         daily=daily,
     )

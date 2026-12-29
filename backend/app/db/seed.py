@@ -16,7 +16,7 @@ from app.core.documents import DocumentKind, DocumentStatus
 from app.core.order_status import FULFILMENT_STEPS, OrderStatus
 from app.core.roles import Role
 from app.core.security import hash_password
-from app.core.storage import LocalFileStorage, get_storage
+from app.core.storage import Storage, get_storage
 from app.models import Document, Order, OrderItem, Product, ProductVariant, Tenant, User
 from app.services.documents import Enqueue, enqueue_or_mark_failed
 
@@ -225,7 +225,7 @@ class _Seeder:
     def __init__(
         self,
         session: AsyncSession,
-        storage: LocalFileStorage,
+        storage: Storage,
         password_hash: str,
         now: datetime,
     ) -> None:
@@ -423,7 +423,7 @@ async def seed(
     session: AsyncSession,
     settings: Settings,
     *,
-    storage: LocalFileStorage | None = None,
+    storage: Storage | None = None,
     enqueue: Enqueue | None = None,
 ) -> bool:
     """Create or complete the demo tenants. Returns False if nothing was missing or changed.
@@ -435,8 +435,8 @@ async def seed(
     updated policy documents are queued for ingestion with ``enqueue`` after commit;
     without it they stay queued.
     """
-    if settings.app_env == "production":
-        raise SeedError("Refusing to seed demo data when APP_ENV=production")
+    if settings.app_env == "production" and not settings.demo_mode:
+        raise SeedError("Refusing to seed demo data when APP_ENV=production (unless DEMO_MODE)")
     if settings.seed_demo_password is None or not settings.seed_demo_password.get_secret_value():
         raise SeedError("SEED_DEMO_PASSWORD must be set to seed demo users")
 

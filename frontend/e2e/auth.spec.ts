@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test"
 
-import { json, mockSession, session } from "./helpers"
+import { expectAccessible, json, mockSession, session } from "./helpers"
 
 async function fillLogin(
   page: Page,
@@ -426,7 +426,9 @@ test.describe("admin agents page", () => {
 })
 
 for (const path of ["/login", "/signup", "/admin/agents"]) {
-  test(`${path} does not overflow horizontally`, async ({ page }) => {
+  test(`${path} fits a phone and passes accessibility checks`, async ({
+    page,
+  }) => {
     await mockSession(page, path.startsWith("/admin") ? "admin" : null)
     await page.route("**/api/admin/agents", (route) => json(route, 200, []))
     await page.goto(path)
@@ -437,5 +439,6 @@ for (const path of ["/login", "/signup", "/admin/agents"]) {
         document.documentElement.clientWidth
     )
     expect(overflow).toBeLessThanOrEqual(0)
+    await expectAccessible(page)
   })
 }

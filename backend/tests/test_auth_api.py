@@ -110,6 +110,29 @@ async def test_register_unknown_tenant_is_404(client: httpx.AsyncClient) -> None
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/auth/login", {"tenant_slug": "store-a\x00", "email": "a@example.com", "password": "x"}),
+        ("/auth/login", {"tenant_slug": "store-a", "email": "a\x00@example.com", "password": "x"}),
+        (
+            "/auth/register-tenant",
+            {
+                "tenant_name": "Bad\x00 Store",
+                "tenant_slug": "bad-store",
+                "email": "owner@bad.test",
+                "password": PASSWORD,
+            },
+        ),
+    ],
+)
+async def test_nul_bytes_in_auth_fields_are_refused_not_a_crash(
+    client: httpx.AsyncClient, store, path: str, body: dict
+) -> None:
+    response = await client.post(path, json=body)
+    assert response.status_code == 422
+
+
 async def test_register_rejects_short_password(client: httpx.AsyncClient, store) -> None:
     response = await client.post(
         "/auth/register",

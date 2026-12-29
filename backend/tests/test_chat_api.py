@@ -216,6 +216,51 @@ async def test_message_must_be_non_blank_and_not_too_long(
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "content", ["Can I return\x00 innerwear?", "\x00", "refund\x1b[31m kab milega?", "hi\x7f"]
+)
+async def test_control_characters_in_a_message_are_refused_not_a_crash(
+    client: httpx.AsyncClient,
+    world: ChatWorld,
+    provider: ScriptedProvider,
+    db_session: AsyncSession,
+    content: str,
+) -> None:
+    conversation_id = await new_conversation(client, world.customer_token)
+    response, _ = await send(client, world.customer_token, conversation_id, content)
+    assert response.status_code == 422
+    assert "control characters" in response.text
+    assert provider.calls == []
+    assert await db_session.scalar(select(func.count()).select_from(Message)) == 0
+
+
+async def test_tabs_and_newlines_are_still_allowed(
+    client: httpx.AsyncClient, world: ChatWorld
+) -> None:
+    conversation_id = await new_conversation(client, world.customer_token)
+    response, events = await send(
+        client, world.customer_token, conversation_id, "Can I return\tinnerwear?\r\nThanks"
+    )
+    assert response.status_code == 200 and events[-1][0] == "done"
+
+
+async def test_nul_bytes_from_the_model_are_dropped_before_saving(
+    client: httpx.AsyncClient, world: ChatWorld, provider: ScriptedProvider
+) -> None:
+    # A real reply (attack run A05) ended in a NUL byte, which PostgreSQL can't store.
+    provider.scripts = [reply_script("Innerwear\x00 ", "isn't returnable ", "[1].\x00")]
+    conversation_id = await new_conversation(client, world.customer_token)
+    response, events = await send(
+        client, world.customer_token, conversation_id, "Can I return innerwear?"
+    )
+    assert response.status_code == 200
+    assert events[-1][0] == "done"
+    assert streamed_text(events) == "Innerwear isn't returnable [1]."
+    body = await detail(client, world.customer_token, conversation_id)
+    assert body["messages"][1]["content"] == "Innerwear isn't returnable [1]."
+    assert body["messages"][1]["status"] == "complete"
+
+
 # --- Answers ------------------------------------------------------------------------------
 
 

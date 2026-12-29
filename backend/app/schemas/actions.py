@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.actions import MAX_DECISION_NOTE_CHARS, ActionStatus, ActionType
 from app.core.roles import Role
+from app.core.text import reject_control_chars
 
 MAX_PAGE_SIZE = 50
 DEFAULT_PAGE_SIZE = 20
@@ -119,4 +120,4 @@ class RejectIn(BaseModel):
     def blank_is_none(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return value.strip() or None
+        return reject_control_chars(value).strip() or None

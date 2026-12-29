@@ -316,6 +316,7 @@ function UploadCard({
             accept={ACCEPT_ATTRIBUTE}
             className="sr-only"
             tabIndex={-1}
+            aria-label="Files to upload"
             aria-describedby={hintId}
             onChange={(event) => void handleFiles(event.target.files)}
           />

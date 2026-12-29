@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import anyio
 
 from app.core.config import Settings
+from app.core.text import strip_control_chars
 from app.llm.formatting import TextCleaner
 from app.llm.providers import (
     ChatMessage,
@@ -226,7 +227,7 @@ class LlmClient:
                         if stats.first_token_ms is None:
                             stats.first_token_ms = stats.elapsed_ms()
                     stats.completion_chars += len(event.text)
-                    if text := cleaner.feed(event.text):
+                    if text := cleaner.feed(strip_control_chars(event.text)):
                         yield text
                 elif isinstance(event, ToolCalls):
                     got_text = True

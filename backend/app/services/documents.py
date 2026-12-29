@@ -6,15 +6,26 @@ import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 
+import anyio
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.core.documents import STORED_EXTENSION, DocumentStatus
-from app.core.errors import ConflictError, NotFoundError, UnprocessableError
-from app.core.storage import LocalFileStorage
+from app.core.errors import (
+    ConflictError,
+    NotFoundError,
+    RateLimitedError,
+    ServiceUnavailableError,
+    UnprocessableError,
+)
+from app.core.storage import Storage
 from app.models import Document, User
 from app.repositories import documents
 from app.services.document_parsing import InvalidDocumentError, validate_upload
+from app.services.llm_budget import seconds_to_store_midnight, store_day
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +37,38 @@ ENQUEUE_FAILED_MESSAGE = "Couldn't queue this document for processing. Use Retry
 STALE_AFTER = timedelta(minutes=15)
 
 
+DEMO_DOCUMENT_LIMIT = "This demo store already has {limit} documents. Delete one to upload another."
+DEMO_UPLOAD_LIMIT = "This demo store has reached today's upload limit. Try again tomorrow."
+UPLOADS_UNAVAILABLE = "Uploads are temporarily unavailable. Try again."
+
+
 async def list_documents(session: AsyncSession, admin: User) -> Sequence[Document]:
     return await documents.list_for_tenant(session, admin.tenant_id)
+
+
+async def check_upload_allowed(
+    session: AsyncSession, redis: Redis, settings: Settings, admin: User
+) -> None:
+    """In demo mode, caps a store's documents and its uploads per India-time day, so the
+    shared demo can't be used as free file storage. Checked before the file is read.
+    The daily count fails closed: if Redis is down, nobody uploads."""
+    if not settings.demo_mode:
+        return
+    limit = settings.demo_max_documents_per_store
+    if await documents.count_for_tenant(session, admin.tenant_id) >= limit:
+        raise UnprocessableError(DEMO_DOCUMENT_LIMIT.format(limit=limit))
+    now = datetime.now(UTC)
+    key = f"demo:uploads:{admin.tenant_id}:{store_day(now)}"
+    try:
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, 2 * 24 * 60 * 60, nx=True)
+            count, _ = await pipe.execute()
+    except RedisError as exc:
+        logger.error("upload limiter unavailable", extra={"error_type": type(exc).__name__})
+        raise ServiceUnavailableError(UPLOADS_UNAVAILABLE) from exc
+    if int(count) > settings.demo_uploads_per_store_per_day:
+        raise RateLimitedError(seconds_to_store_midnight(now), DEMO_UPLOAD_LIMIT)
 
 
 async def enqueue_or_mark_failed(
@@ -49,7 +90,7 @@ async def enqueue_or_mark_failed(
 
 async def upload_document(
     session: AsyncSession,
-    storage: LocalFileStorage,
+    storage: Storage,
     enqueue: Enqueue,
     admin: User,
     *,
@@ -70,7 +111,11 @@ async def upload_document(
 
     document_id = uuid.uuid4()
     key = storage.key_for(admin.tenant_id, document_id, STORED_EXTENSION[upload.kind])
-    storage.save(key, data)
+    try:
+        await anyio.to_thread.run_sync(storage.save, key, data)
+    except OSError as exc:
+        logger.error("could not store upload", extra={"error_type": type(exc).__name__})
+        raise ServiceUnavailableError(UPLOADS_UNAVAILABLE) from exc
     document = Document(
         id=document_id,
         tenant_id=admin.tenant_id,
@@ -88,13 +133,14 @@ async def upload_document(
     except IntegrityError:
         # Someone uploaded the same content at the same moment.
         await session.rollback()
-        storage.delete(key)
+        await _delete_file(storage, key)
         existing = await documents.get_by_hash(session, admin.tenant_id, content_hash)
         if existing is None:
             raise
         return existing, True
     except BaseException:
-        storage.delete(key)
+        with anyio.CancelScope(shield=True):
+            await _delete_file(storage, key)
         raise
 
     logger.info(
@@ -129,7 +175,7 @@ async def reprocess_document(
 
 
 async def delete_document(
-    session: AsyncSession, storage: LocalFileStorage, admin: User, document_id: uuid.UUID
+    session: AsyncSession, storage: Storage, admin: User, document_id: uuid.UUID
 ) -> None:
     document = await documents.get(session, admin.tenant_id, document_id, for_update=True)
     if document is None:
@@ -138,8 +184,12 @@ async def delete_document(
     await session.delete(document)
     await session.commit()
     # The row (and its chunks, by cascade) is gone first; a leftover file is harmless.
-    try:
-        storage.delete(key)
-    except OSError:
-        logger.warning("could not delete document file", extra={"document_id": str(document_id)})
+    await _delete_file(storage, key)
     logger.info("document deleted", extra={"document_id": str(document_id)})
+
+
+async def _delete_file(storage: Storage, key: str) -> None:
+    try:
+        await anyio.to_thread.run_sync(storage.delete, key)
+    except OSError:
+        logger.warning("could not delete document file", extra={"storage_key": key})

@@ -26,7 +26,7 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { ApiError } from "@/lib/api"
 import { isApiError } from "@/lib/auth-api"
 import { formatDateTime } from "@/lib/format"
-import { MAX_MESSAGE_CHARS } from "@/lib/schemas/chat"
+import { cleanMessage, MAX_MESSAGE_CHARS } from "@/lib/schemas/chat"
 import {
   CATEGORY_LABEL,
   PRIORITY_LABEL,
@@ -444,7 +444,7 @@ function ReplyBox({
   const draft =
     edited ?? (suggestion && ticket.replied_at === null ? suggestion : "")
 
-  const trimmed = draft.trim()
+  const trimmed = cleanMessage(draft)
   const tooLong = draft.length > MAX_MESSAGE_CHARS
   const canSend = !busy && !blockedBy && trimmed !== "" && !tooLong
 

@@ -14,10 +14,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
+import anyio
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.documents import DocumentKind, DocumentStatus
-from app.core.storage import LocalFileStorage
+from app.core.storage import Storage
 from app.llm.embeddings import EMBEDDING_DIMENSION, Embedder
 from app.models import Chunk
 from app.repositories import documents
@@ -58,7 +59,7 @@ def _without_repeats(drafts: list[ChunkDraft]) -> list[ChunkDraft]:
 
 async def ingest_document(
     session_factory: SessionFactory,
-    storage: LocalFileStorage,
+    storage: Storage,
     embedder: Embedder,
     tenant_id: uuid.UUID,
     document_id: uuid.UUID,
@@ -83,7 +84,7 @@ async def ingest_document(
 
     logger.info("document processing started", extra=log)
     try:
-        data = storage.read(storage_key)
+        data = await anyio.to_thread.run_sync(storage.read, storage_key)
     except FileNotFoundError as exc:
         raise PermanentIngestionError("The uploaded file is missing. Upload it again.") from exc
     if hashlib.sha256(data).hexdigest() != content_hash:

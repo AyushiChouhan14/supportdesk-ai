@@ -4,7 +4,7 @@ import { SendHorizontal, Square } from "lucide-react"
 import { useEffect, useId, useImperativeHandle, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
-import { MAX_MESSAGE_CHARS } from "@/lib/schemas/chat"
+import { cleanMessage, MAX_MESSAGE_CHARS } from "@/lib/schemas/chat"
 
 const COUNTER_FROM = MAX_MESSAGE_CHARS - 200
 
@@ -28,7 +28,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const labelId = useId()
   const hintId = useId()
-  const trimmed = value.trim()
+  const trimmed = cleanMessage(value)
   const tooLong = value.length > MAX_MESSAGE_CHARS
 
   useImperativeHandle(ref, () => ({

@@ -36,6 +36,9 @@ from app.services import rate_limit
 
 INVALID_CREDENTIALS = "Invalid tenant, email or password"
 INVALID_SESSION = "Your session has ended. Please sign in again."
+DEMO_NO_NEW_ACCOUNTS = (
+    "This is a demo, so new accounts are turned off. Sign in with one of the demo accounts."
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,8 @@ async def _issue_session(
 async def register_tenant(
     session: AsyncSession, settings: Settings, data: RegisterTenantRequest
 ) -> IssuedSession:
+    if settings.demo_mode:
+        raise PermissionDeniedError(DEMO_NO_NEW_ACCOUNTS)
     if not settings.tenant_signup_enabled:
         raise PermissionDeniedError("New store sign-up is disabled")
     if await tenants.get_by_slug(session, data.tenant_slug) is not None:
@@ -133,6 +138,8 @@ async def _create_user(
 async def register_customer(
     session: AsyncSession, settings: Settings, data: RegisterRequest
 ) -> IssuedSession:
+    if settings.demo_mode:
+        raise PermissionDeniedError(DEMO_NO_NEW_ACCOUNTS)
     tenant = await tenants.get_by_slug(session, data.tenant_slug)
     if tenant is None:
         raise NotFoundError("Store not found")
@@ -230,9 +237,13 @@ async def get_profile(session: AsyncSession, user: User) -> UserOut:
     return user_out(user, tenant)
 
 
-async def create_agent(session: AsyncSession, admin: User, data: CreateAgentRequest) -> User:
+async def create_agent(
+    session: AsyncSession, settings: Settings, admin: User, data: CreateAgentRequest
+) -> User:
     if admin.role != Role.ADMIN:
         raise PermissionDeniedError()
+    if settings.demo_mode:
+        raise PermissionDeniedError(DEMO_NO_NEW_ACCOUNTS)
     agent = await _create_user(
         session,
         tenant_id=admin.tenant_id,

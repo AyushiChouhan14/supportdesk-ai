@@ -505,6 +505,30 @@ def test_report_renders_only_saved_runs(tmp_path: Path, questions) -> None:
     assert "`mock`" not in render(questions, root=tmp_path)
 
 
+def test_report_marks_a_run_that_stopped_early_as_incomplete(tmp_path: Path, questions) -> None:
+    run = RunFolder.named("full", root=tmp_path)
+    run.open({"kind": "questions", "model": "m", "mock_llm": False, "title": "All questions",
+              "question_ids": ["en-01", "en-02", "hi-01", "hg-12"]})  # fmt: skip
+    run.append(_record("en-01", "en", "document", correct=True))
+    run.append(_record("en-02", "en", "document", correct=False, status="provider_error"))
+    text = render(questions, root=tmp_path)
+    assert "### All questions (incomplete: 1 of 4 scored)" in text
+    by_id = {q.id: q for q in questions}
+    kinds = sorted({by_id["hi-01"].kind, by_id["hg-12"].kind})
+    assert "**Incomplete run.** Only 1 of 4 planned questions were scored; 2 were never asked" in (
+        text
+    )
+    assert "(1 Hindi, 1 Hinglish; " in text and all(k in text for k in kinds)
+    assert "and 1 ended in a provider error" in text
+    assert "describe only the scored questions (English)" in text
+
+    run.append(_record("en-02", "en", "document", correct=True))
+    run.append(_record("hi-01", "hi", by_id["hi-01"].kind, correct=True))
+    run.append(_record("hg-12", "hinglish", by_id["hg-12"].kind, correct=True))
+    text = render(questions, root=tmp_path)
+    assert "### All questions\n" in text and "Incomplete run" not in text
+
+
 def test_report_counts_and_lists_replies_the_reply_check_replaced(
     tmp_path: Path, questions
 ) -> None:

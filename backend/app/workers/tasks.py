@@ -3,10 +3,12 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Any
 
 from celery import Task
 from celery.utils.time import get_exponential_backoff_interval
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -15,6 +17,8 @@ from app.core.documents import DocumentStatus
 from app.core.storage import get_storage
 from app.llm.client import build_llm_client
 from app.llm.embeddings import get_embedder
+from app.services import llm_budget
+from app.services.demo import ResetResult, reset_demo_data
 from app.services.ingestion import (
     GAVE_UP_MESSAGE,
     RETRYING_MESSAGE,
@@ -23,8 +27,9 @@ from app.services.ingestion import (
     ingest_document,
     mark_status,
 )
+from app.services.llm_budget import TokenReservation
 from app.services.ticket_intake import draft_suggestion, mark_suggestion_failed
-from app.workers.celery_app import celery_app
+from app.workers.celery_app import DEMO_RESET_TASK, celery_app
 
 logger = logging.getLogger(__name__)
 
@@ -134,10 +139,16 @@ def suggest_reply_task(tenant_id: str, ticket_id: str) -> dict[str, Any]:
 
     async def work(sessions: SessionFactory) -> str | None:
         llm = build_llm_client(settings)
+        redis = Redis.from_url(settings.redis_url)
+
+        async def reserve(tenant_id: uuid.UUID) -> TokenReservation:
+            return await llm_budget.reserve(redis, settings, tenant_id=tenant_id)
+
         try:
-            status = await draft_suggestion(sessions, llm, tenant, ticket)
+            status = await draft_suggestion(sessions, llm, tenant, ticket, reserve)
         finally:
             await llm.aclose()
+            await redis.aclose()
         return status.value if status else None
 
     try:
@@ -153,3 +164,23 @@ def suggest_reply_task(tenant_id: str, ticket_id: str) -> dict[str, Any]:
 
 def enqueue_suggestion(tenant_id: uuid.UUID, ticket_id: uuid.UUID) -> None:
     suggest_reply_task.delay(str(tenant_id), str(ticket_id))
+
+
+@celery_app.task(name=DEMO_RESET_TASK, time_limit=900)
+def reset_demo_task() -> dict[str, Any]:
+    """The nightly demo reset (app/services/demo.py). Does nothing unless DEMO_MODE is on."""
+    settings = get_settings()
+    if not settings.demo_mode:
+        logger.warning("demo reset skipped: DEMO_MODE is off")
+        return {"status": "skipped"}
+
+    async def work(sessions: SessionFactory) -> ResetResult | None:
+        async with sessions() as session:
+            return await reset_demo_data(
+                session, settings, get_storage(settings), enqueue_ingestion
+            )
+
+    result = run_with_sessions(work)
+    if result is None:
+        return {"status": "already_running"}
+    return {"status": "reset", **asdict(result)}

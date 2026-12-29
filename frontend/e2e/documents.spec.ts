@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 
-import { gate, json, mockSession } from "./helpers"
+import { expectAccessible, gate, json, mockSession } from "./helpers"
 
 const LIST = /\/api\/documents$/
 const REPROCESS = /\/api\/documents\/([^/]+)\/reprocess$/
@@ -105,6 +105,7 @@ test.describe("admin documents", () => {
     await mockDocuments(page)
     await open(page)
     await expect(page.getByText("No documents yet")).toBeVisible()
+    await expectAccessible(page)
   })
 
   test("shows loading, then documents with their status", async ({ page }) => {
@@ -139,6 +140,7 @@ test.describe("admin documents", () => {
     await expect(
       page.getByRole("button", { name: "Retry Scanned terms" })
     ).toBeVisible()
+    await expectAccessible(page)
   })
 
   test("shows an error with a retry", async ({ page }) => {
@@ -151,6 +153,7 @@ test.describe("admin documents", () => {
     )
     await page.goto("/admin/documents")
     await expect(page.getByText("Couldn't load documents")).toBeVisible()
+    await expectAccessible(page)
     fail = false
     await page.getByRole("button", { name: "Try again" }).click()
     await expect(row(page, "Return policy")).toBeVisible()

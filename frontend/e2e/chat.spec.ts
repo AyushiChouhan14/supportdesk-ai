@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test"
 
-import { gate, json, mockSession } from "./helpers"
+import { expectAccessible, gate, json, mockSession } from "./helpers"
 
 const LIST = /\/api\/conversations$/
 const DETAIL = /\/api\/conversations\/[^/]+$/
@@ -191,6 +191,7 @@ test.describe("support conversations", () => {
     )
     await page.goto("/support")
     await expect(page.getByText("No conversations yet")).toBeVisible()
+    await expectAccessible(page)
     await page.getByRole("button", { name: "New chat" }).click()
     await expect(page).toHaveURL(/\/support\/c-1$/)
     await expect(page.getByText("How can we help?")).toBeVisible()
@@ -211,6 +212,7 @@ test.describe("support conversations", () => {
     pending.release()
     const alert = page.getByRole("main").getByRole("alert")
     await expect(alert).toContainText("Couldn't load your conversations")
+    await expectAccessible(page)
     fail = false
     await alert.getByRole("button", { name: "Try again" }).click()
     await expect(page.getByRole("link", { name: /Hello/ })).toBeVisible()
@@ -296,6 +298,7 @@ test.describe("chat thread", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "Can I return innerwear?"
     )
+    await expectAccessible(page)
   })
 
   test("thumbs up and down save, toggle and clear", async ({ page }) => {
@@ -371,6 +374,7 @@ test.describe("chat thread", () => {
       page.getByRole("status").filter({ hasText: "You asked for a person" })
     ).toBeVisible()
     await expect(page.getByText("Person requested")).toBeVisible()
+    await expectAccessible(page)
     await expect(
       reply.getByRole("button", { name: "Talk to a person" })
     ).toHaveCount(0)
@@ -509,6 +513,23 @@ test.describe("chat thread", () => {
     )
     await expect(messageBox(page)).toHaveValue("Is shipping free?")
     await expect(page.getByTestId("customer-message")).toHaveCount(0)
+  })
+
+  test("control characters in pasted text are removed before sending", async ({
+    page,
+  }) => {
+    const state = await mockThread(page)
+    await page.route(SEND, async (route) => {
+      await recordSend(route, state)
+      return json(route, 429, { detail: "Too many messages." })
+    })
+    await page.goto("/support/c-1")
+    await messageBox(page).fill("Is shipping\u0000 free?\u001b ")
+    await messageBox(page).press("Enter")
+    await expect(page.getByRole("main").getByRole("alert")).toBeVisible()
+    expect(state.sent.map((sent) => sent.body)).toEqual([
+      { content: "Is shipping free?" },
+    ])
   })
 
   test("Stop ends the reply, keeps the partial text and allows a retry", async ({
@@ -708,7 +729,9 @@ test.describe("chat thread", () => {
 })
 
 for (const path of ["/support", "/support/c-1"]) {
-  test(`${path} does not overflow horizontally`, async ({ page }) => {
+  test(`${path} fits a phone and passes accessibility checks`, async ({
+    page,
+  }) => {
     await mockThread(page, {
       ...conversation({ title: "A very long title ".repeat(8) }),
       messages: [
@@ -730,6 +753,7 @@ for (const path of ["/support", "/support/c-1"]) {
         document.documentElement.clientWidth
     )
     expect(overflow).toBeLessThanOrEqual(0)
+    await expectAccessible(page)
   })
 }
 

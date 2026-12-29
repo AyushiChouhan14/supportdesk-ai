@@ -1,5 +1,6 @@
 import type { Metadata } from "next"
 import { Inter } from "next/font/google"
+import { headers } from "next/headers"
 
 import "./globals.css"
 import { Providers } from "@/components/providers"
@@ -12,11 +13,14 @@ export const metadata: Metadata = {
   description: "AI customer support for Drapeo",
 }
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode
 }>) {
+  // Reading the request makes every page render per request, so each gets the CSP nonce
+  // proxy.ts made; the theme's inline script needs it too.
+  const nonce = (await headers()).get("x-nonce") ?? undefined
   return (
     <html
       lang="en"
@@ -24,7 +28,7 @@ export default function RootLayout({
       className={cn("font-sans antialiased", inter.variable)}
     >
       <body>
-        <Providers>{children}</Providers>
+        <Providers nonce={nonce}>{children}</Providers>
       </body>
     </html>
   )

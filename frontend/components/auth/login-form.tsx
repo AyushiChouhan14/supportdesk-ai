@@ -7,8 +7,10 @@ import { useEffect, useState } from "react"
 import { useForm } from "react-hook-form"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { DemoAccounts } from "@/components/auth/demo-accounts"
 import { FormField } from "@/components/form-field"
 import { Button } from "@/components/ui/button"
+import { usePublicConfig } from "@/hooks/use-public-config"
 import { ROLE_HOME, isApiError, safeNextPath } from "@/lib/auth-api"
 import { loginFormSchema, type LoginFormValues } from "@/lib/schemas/auth"
 
@@ -18,6 +20,7 @@ export function LoginForm() {
   const next = safeNextPath(searchParams.get("next"))
   const { state, signIn } = useAuth()
   const [formError, setFormError] = useState<string | null>(null)
+  const config = usePublicConfig()
 
   const form = useForm<LoginFormValues>({
     resolver: zodResolver(loginFormSchema),
@@ -59,6 +62,20 @@ export function LoginForm() {
       onSubmit={form.handleSubmit(onSubmit)}
       className="flex flex-col gap-4"
     >
+      {config.data?.demo_mode && config.data.demo_accounts.length > 0 ? (
+        <DemoAccounts
+          accounts={config.data.demo_accounts}
+          password={config.data.demo_password}
+          onPick={(account) => {
+            const fill = { shouldValidate: true, shouldDirty: true }
+            form.setValue("tenantSlug", account.store_slug, fill)
+            form.setValue("email", account.email, fill)
+            if (config.data?.demo_password)
+              form.setValue("password", config.data.demo_password, fill)
+            form.setFocus("password")
+          }}
+        />
+      ) : null}
       <FormField
         id="tenantSlug"
         label="Store ID"
@@ -96,15 +113,17 @@ export function LoginForm() {
       <Button type="submit" size="lg" className="h-10" disabled={isSubmitting}>
         {isSubmitting ? "Signing in…" : "Sign in"}
       </Button>
-      <p className="text-center text-sm text-muted-foreground">
-        New customer?{" "}
-        <Link
-          href={signupHref}
-          className="font-medium text-primary underline-offset-4 hover:underline"
-        >
-          Create an account
-        </Link>
-      </p>
+      {config.data?.customer_signup === false ? null : (
+        <p className="text-center text-sm text-muted-foreground">
+          New customer?{" "}
+          <Link
+            href={signupHref}
+            className="font-medium text-primary underline-offset-4 hover:underline"
+          >
+            Create an account
+          </Link>
+        </p>
+      )}
     </form>
   )
 }

@@ -203,9 +203,16 @@ def run_section(run: RunFolder, questions: dict[str, Question], title: str) -> l
     tokens = sum((r.get("llm") or {}).get("tokens", 0) for r in ok)
     requests = sum(r.get("provider_requests", 0) for r in final)
     finished = [r["finished_at"] for r in final if r.get("finished_at")]
+    planned_count = len(planned) or len(final)
+    heading = f"### {title}"
+    notice: list[str] = []
+    if len(ok) < planned_count:
+        heading += f" (incomplete: {len(ok)} of {planned_count} scored)"
+        notice = [*incomplete_notice(planned, final, ok, questions), ""]
     lines = [
-        f"### {title}",
+        heading,
         "",
+        *notice,
         f"- Run `{run.path.name}`: chunking `{meta.get('strategy')}`, model `{meta.get('model')}` "
         f"at `{meta.get('provider_host')}`.",
         f"- Started {meta.get('started_at')}, last answer "
@@ -230,6 +237,46 @@ def run_section(run: RunFolder, questions: dict[str, Question], title: str) -> l
         "",
     ]
     return lines
+
+
+def incomplete_notice(
+    planned: Sequence[str],
+    final: Sequence[dict[str, Any]],
+    ok: Sequence[dict[str, Any]],
+    questions: dict[str, Question],
+) -> list[str]:
+    """Says plainly that a run stopped early and which questions it never scored."""
+    asked = {r["id"] for r in final}
+    never_asked = [qid for qid in planned if qid not in asked]
+    errors = len(final) - len(ok)
+    missing = [questions[qid] for qid in never_asked if qid in questions]
+    by_language = ", ".join(
+        f"{n} {LANGUAGE_NAMES[code]}"
+        for code in LANGUAGES
+        if (n := sum(1 for q in missing if q.language == code))
+    )
+    by_kind = ", ".join(
+        f"{n} {kind}"
+        for kind in ("document", "order", "unanswerable")
+        if (n := sum(1 for q in missing if q.kind == kind))
+    )
+    scored_languages = [LANGUAGE_NAMES[c] for c in LANGUAGES if any(r["language"] == c for r in ok)]
+    text = (
+        f"**Incomplete run.** Only {len(ok)} of {len(planned) or len(final)} planned questions "
+        f"were scored; {len(never_asked)} were never asked"
+    )
+    if missing:
+        text += f" ({by_language}; {by_kind})"
+    if errors:
+        text += f" and {errors} ended in a provider error"
+    if scored_languages:
+        text += (
+            f". The numbers below describe only the scored questions "
+            f"({', '.join(scored_languages)}) and are not a result for the full set."
+        )
+    else:
+        text += "."
+    return [text]
 
 
 def _blocked_summary(ok: Sequence[dict[str, Any]]) -> str:

@@ -14,6 +14,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from app.core.documents import EXTENSIONS, MAX_PDF_PAGES, MAX_UPLOAD_BYTES, DocumentKind
+from app.core.text import strip_control_chars
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +100,7 @@ def validate_upload(raw_filename: str | None, data: bytes, title: str | None) ->
         if not normalize_text(_decode_text(data)):
             raise InvalidDocumentError("The file has no text.")
 
-    clean_title = " ".join((title or "").split())[:255] or _title_from(filename)
+    clean_title = " ".join(strip_control_chars(title or "").split())[:255] or _title_from(filename)
     return ValidatedUpload(kind=kind, filename=filename, title=clean_title)
 
 

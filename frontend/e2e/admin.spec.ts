@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 
-import { gate, json, mockSession } from "./helpers"
+import { expectAccessible, gate, json, mockSession } from "./helpers"
 
 const METRICS = /\/api\/admin\/metrics(\?.*)?$/
 const WIDGET = /\/api\/admin\/widget$/
@@ -49,6 +49,7 @@ function metrics(overrides: Record<string, unknown> = {}) {
       refunds_paise: 449_700,
     },
     guest_budget: { daily_tokens: 200_000, used_today: 50_000 },
+    llm_budget: { daily_tokens: 500_000, used_today: 125_000 },
     daily: [
       {
         date: "2026-12-01",
@@ -123,6 +124,7 @@ const EMPTY = metrics({
     refunds_paise: 0,
   },
   guest_budget: { daily_tokens: 200_000, used_today: 0 },
+  llm_budget: { daily_tokens: null, used_today: 0 },
   daily: [
     {
       date: "2026-12-01",
@@ -165,6 +167,10 @@ test.describe("admin dashboard", () => {
     await expect(
       page.getByRole("progressbar", { name: "Guest token budget used today" })
     ).toHaveAttribute("aria-valuenow", "50000")
+    await expect(
+      page.getByRole("progressbar", { name: "Store token budget used today" })
+    ).toHaveAttribute("aria-valuenow", "125000")
+    await expect(summary.getByText("1,25,000 of 5,00,000 tokens")).toBeVisible()
     await expect(
       page.getByRole("img", { name: /^Questions per day\./ })
     ).toBeVisible()
@@ -244,9 +250,14 @@ test.describe("admin dashboard", () => {
     await expect(page.getByText("Loading metrics…")).toBeVisible()
     hold.release()
     await expect(page.getByText("No activity in this range")).toBeVisible()
+    await expectAccessible(page)
     await expect(
       page.getByText("Set LLM prices to see an estimate")
     ).toBeVisible()
+    await expect(page.getByText("No limit")).toBeVisible()
+    await expect(
+      page.getByRole("progressbar", { name: "Store token budget used today" })
+    ).toHaveCount(0)
   })
 
   test("shows an error with retry", async ({ page }) => {
@@ -259,12 +270,13 @@ test.describe("admin dashboard", () => {
     )
     await page.goto("/admin")
     await expect(page.getByText("Couldn't load metrics")).toBeVisible()
+    await expectAccessible(page)
     down = false
     await page.getByRole("button", { name: "Try again" }).click()
     await expect(page.getByText("12 from widget guests")).toBeVisible()
   })
 
-  test("does not overflow horizontally", async ({ page }) => {
+  test("fits a phone and passes accessibility checks", async ({ page }) => {
     await mockSession(page, "admin")
     await mockMetrics(page)
     await page.goto("/admin")
@@ -275,6 +287,7 @@ test.describe("admin dashboard", () => {
         document.documentElement.clientWidth
     )
     expect(overflow).toBeLessThanOrEqual(0)
+    await expectAccessible(page)
   })
 })
 
@@ -378,6 +391,7 @@ test.describe("widget settings", () => {
       .getByRole("button", { name: "Remove https://shop.drapeo.example" })
       .click()
     await expect(page.getByText("No sites allowed yet")).toBeVisible()
+    await expectAccessible(page)
   })
 
   test("shows loading and error states", async ({ page }) => {
@@ -391,5 +405,6 @@ test.describe("widget settings", () => {
     await expect(page.getByText("Loading widget settings…")).toBeVisible()
     hold.release()
     await expect(page.getByText("Couldn't load widget settings")).toBeVisible()
+    await expectAccessible(page)
   })
 })

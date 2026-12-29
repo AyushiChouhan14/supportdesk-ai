@@ -3,7 +3,14 @@ import uuid
 from fastapi import APIRouter, Depends, Request, Response, status
 from starlette.datastructures import UploadFile
 
-from app.api.deps import AdminUser, DbSession, DocumentStorage, IngestionEnqueuer
+from app.api.deps import (
+    AdminUser,
+    AppSettings,
+    DbSession,
+    DocumentStorage,
+    IngestionEnqueuer,
+    RedisClient,
+)
 from app.core.documents import MAX_UPLOAD_BYTES
 from app.core.errors import LengthRequiredError, PayloadTooLargeError, UnprocessableError
 from app.schemas.documents import DocumentOut, UploadResult
@@ -81,7 +88,10 @@ async def upload_document(
     session: DbSession,
     storage: DocumentStorage,
     enqueue: IngestionEnqueuer,
+    redis: RedisClient,
+    settings: AppSettings,
 ) -> UploadResult:
+    await documents.check_upload_allowed(session, redis, settings, admin)
     filename, data, title = await _read_upload(request)
     document, duplicate = await documents.upload_document(
         session, storage, enqueue, admin, filename=filename, data=data, title=title

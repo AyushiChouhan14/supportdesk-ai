@@ -446,6 +446,33 @@ async def test_guest_budget_use_today_comes_from_stored_guest_replies(
     }
 
 
+async def test_store_budget_use_today_counts_every_call_of_this_store_only(
+    client: httpx.AsyncClient, db_session: AsyncSession, stores: dict[str, Any]
+) -> None:
+    now = datetime.now(UTC)
+    mine = Store(db_session, stores["tenant"], stores["customer"])
+    other_tenant = await db_session.get(Tenant, stores["other_customer"].tenant_id)
+    theirs = Store(db_session, other_tenant, stores["other_customer"])
+    await mine.usage(now, guest=True, tokens=321)
+    await mine.usage(now, kind="ticket_suggestion", tokens=1000)
+    await mine.usage(now - timedelta(days=2), tokens=5000)
+    await theirs.usage(now, tokens=7777)
+    await db_session.commit()
+    app.dependency_overrides[get_settings] = lambda: get_settings().model_copy(
+        update={"llm_daily_token_budget_per_store": 50_000}
+    )
+    body = (await metrics(client, stores["admin"], {})).json()
+    # The fixture's own rows are all in RANGE, well before today.
+    assert body["llm_budget"] == {"daily_tokens": 50_000, "used_today": 1321}
+
+
+async def test_no_store_budget_is_reported_as_none(
+    client: httpx.AsyncClient, stores: dict[str, Any]
+) -> None:
+    body = (await metrics(client, stores["admin"], {})).json()
+    assert body["llm_budget"]["daily_tokens"] is None
+
+
 @pytest.mark.parametrize("role", ["agent", "customer"])
 async def test_only_admins_see_metrics(
     client: httpx.AsyncClient, stores: dict[str, Any], role: str

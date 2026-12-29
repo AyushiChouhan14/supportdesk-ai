@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test"
 
-import { gate, json, mockSession } from "./helpers"
+import { expectAccessible, gate, json, mockSession } from "./helpers"
 
 const THREAD = /\/api\/conversations\/c-1$/
 const CONFIRM = /\/api\/actions$/
@@ -126,6 +126,7 @@ test.describe("confirming a return in chat", () => {
     await expect(card).toContainText("₹1,499")
     await expect(card).toContainText("(simulated)")
     await expect(card).toContainText("5 Jan 2027")
+    await expectAccessible(page)
     expect(sent).toEqual([])
 
     const confirm = card.getByRole("button", { name: "Confirm return" })
@@ -330,6 +331,7 @@ test.describe("request queue", () => {
     await expect(
       page.getByText("Showing 1–2 of 2 pending requests")
     ).toBeVisible()
+    await expectAccessible(page)
     expect(Object.fromEntries(queries[0])).toEqual({
       status: "pending",
       limit: "20",
@@ -442,8 +444,10 @@ test.describe("request queue", () => {
     await expect(page.getByText("Loading requests…")).toBeVisible()
     hold.release()
     await expect(page.getByText("Couldn't load requests")).toBeVisible()
+    await expectAccessible(page)
     fail = false
     await page.getByRole("button", { name: /try again/i }).click()
     await expect(page.getByText("No pending requests")).toBeVisible()
+    await expectAccessible(page)
   })
 })

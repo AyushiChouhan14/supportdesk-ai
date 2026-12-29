@@ -1,6 +1,6 @@
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:1.0.0-pg16
     container_name: supportdesk-db
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
@@ -18,7 +18,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:7.4
+    image: redis:7.4.12
     container_name: supportdesk-redis
     ports:
       - "6379:6379"

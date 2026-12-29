@@ -1,6 +1,12 @@
 import { expect, test, type Page, type Route } from "@playwright/test"
 
-import { json, mockSession, session } from "./helpers"
+import {
+  expectAccessible,
+  frameAncestors,
+  json,
+  mockSession,
+  session,
+} from "./helpers"
 
 // The fake store sites are public origins loading the widget from 127.0.0.1; Chrome's
 // private network checks would block that. Real store and support hosts are both public.
@@ -176,6 +182,7 @@ test.describe("widget page", () => {
     const answer = page.getByTestId("assistant-message").last()
     await expect(answer).toContainText("within 14 days")
     await expect(answer.getByRole("button", { name: "1 source" })).toBeVisible()
+    await expectAccessible(page)
     await expect(page.getByRole("button", { name: "Helpful" })).toHaveCount(0)
     await expect(
       page.getByRole("button", { name: "Talk to a person" })
@@ -369,6 +376,7 @@ test.describe("widget page", () => {
     )
     await page.goto("/widget/unknown-widget-key-0000")
     await expect(page.getByText("This chat isn't available")).toBeVisible()
+    await expectAccessible(page)
     await expect(
       page.getByRole("textbox", { name: "Your message" })
     ).toHaveCount(0)
@@ -398,6 +406,7 @@ test.describe("widget page", () => {
     )
     await page.goto(`/widget/${KEY}`)
     await expect(page.getByText("Couldn't load the chat")).toBeVisible()
+    await expectAccessible(page)
     down = false
     await page.getByRole("button", { name: "Try again" }).click()
     await expect(
@@ -411,25 +420,21 @@ test.describe("framing", () => {
     request,
   }) => {
     const allowed = await request.get(`/widget/${KEY}`)
-    expect(allowed.headers()["content-security-policy"]).toBe(
+    expect(frameAncestors(allowed.headers())).toBe(
       `frame-ancestors ${ALLOWED_SITE}`
     )
     expect(allowed.headers()["x-frame-options"]).toBeUndefined()
 
     for (const key of [CLOSED_KEY, "unknown-widget-key-0000"]) {
       const refused = await request.get(`/widget/${key}`)
-      expect(refused.headers()["content-security-policy"]).toBe(
-        "frame-ancestors 'none'"
-      )
+      expect(frameAncestors(refused.headers())).toBe("frame-ancestors 'none'")
     }
   })
 
   test("every other page refuses to be framed", async ({ request }) => {
     for (const path of ["/", "/login", "/admin", "/support"]) {
       const response = await request.get(path)
-      expect(response.headers()["content-security-policy"]).toBe(
-        "frame-ancestors 'none'"
-      )
+      expect(frameAncestors(response.headers())).toBe("frame-ancestors 'none'")
       expect(response.headers()["x-frame-options"]).toBe("DENY")
     }
   })
@@ -489,7 +494,7 @@ test.describe("framing", () => {
     )
     await page.getByRole("button", { name: "Chat with us" }).click()
     const response = await loaded
-    expect(response.headers()["content-security-policy"]).toBe(
+    expect(frameAncestors(response.headers())).toBe(
       `frame-ancestors ${ALLOWED_SITE}`
     )
     await expect

@@ -4,10 +4,12 @@ import Link from "next/link"
 
 import { useAuth } from "@/components/auth/auth-provider"
 import { buttonVariants } from "@/components/ui/button"
+import { usePublicConfig } from "@/hooks/use-public-config"
 import { ROLE_HOME } from "@/lib/auth-api"
 
 export function AuthLinks() {
   const { state } = useAuth()
+  const config = usePublicConfig()
 
   if (state.status === "authenticated") {
     return (
@@ -27,12 +29,14 @@ export function AuthLinks() {
       <Link href="/login" className={buttonVariants({ size: "lg" })}>
         Sign in
       </Link>
-      <Link
-        href="/signup"
-        className={buttonVariants({ variant: "outline", size: "lg" })}
-      >
-        Create account
-      </Link>
+      {config.data?.customer_signup === false ? null : (
+        <Link
+          href="/signup"
+          className={buttonVariants({ variant: "outline", size: "lg" })}
+        >
+          Create account
+        </Link>
+      )}
     </div>
   )
 }

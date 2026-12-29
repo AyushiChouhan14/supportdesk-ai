@@ -39,17 +39,43 @@ async function widgetFrameAncestors(widgetKey: string): Promise<string> {
 }
 
 /**
- * Only the widget page may be framed, and only by the store's allowed origins. Every
- * other page refuses to be framed at all.
+ * Scripts run only with this request's nonce ('strict-dynamic' lets Next's own chunks
+ * load). Styles allow 'unsafe-inline' because server-rendered style attributes (charts,
+ * popovers) cannot carry a nonce.
+ */
+function contentSecurityPolicy(nonce: string, frameAncestors: string) {
+  const dev = process.env.NODE_ENV === "development"
+  return [
+    "default-src 'self'",
+    // React needs eval in development only, for server error stacks.
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' blob: data:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    `frame-ancestors ${frameAncestors}`,
+  ].join("; ")
+}
+
+/**
+ * Sets the page's CSP with a fresh nonce, which Next.js reads from the request header and
+ * adds to its scripts. Only the widget page may be framed, and only by the store's allowed
+ * origins; every other page refuses to be framed at all.
  */
 export async function proxy(request: NextRequest) {
   const widget = WIDGET_PAGE.exec(request.nextUrl.pathname)
   const ancestors = widget ? await widgetFrameAncestors(widget[1]) : "'none'"
-  const response = NextResponse.next()
-  response.headers.set(
-    "Content-Security-Policy",
-    `frame-ancestors ${ancestors}`
-  )
+  const nonce = Buffer.from(crypto.randomUUID()).toString("base64")
+  const policy = contentSecurityPolicy(nonce, ancestors)
+
+  const requestHeaders = new Headers(request.headers)
+  requestHeaders.set("x-nonce", nonce)
+  requestHeaders.set("Content-Security-Policy", policy)
+  const response = NextResponse.next({ request: { headers: requestHeaders } })
+  response.headers.set("Content-Security-Policy", policy)
   if (!widget) response.headers.set("X-Frame-Options", "DENY")
   return response
 }

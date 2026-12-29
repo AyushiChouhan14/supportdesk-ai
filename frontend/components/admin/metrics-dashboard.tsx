@@ -364,7 +364,18 @@ function MetricsBody({ metrics }: { metrics: Metrics }) {
           value={formatPaise(metrics.requests.refunds_paise)}
           detail="Simulated; no money moves"
         />
-        <GuestBudget budget={metrics.guest_budget} />
+        <BudgetCard
+          title="AI budget today"
+          label="Store token budget used today"
+          daily={metrics.llm_budget.daily_tokens}
+          used={metrics.llm_budget.used_today}
+        />
+        <BudgetCard
+          title="Guest budget today"
+          label="Guest token budget used today"
+          daily={metrics.guest_budget.daily_tokens}
+          used={metrics.guest_budget.used_today}
+        />
       </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -527,35 +538,46 @@ function Stat({
   )
 }
 
-function GuestBudget({ budget }: { budget: Metrics["guest_budget"] }) {
-  const share =
-    budget.daily_tokens === 0
-      ? 1
-      : Math.min(budget.used_today / budget.daily_tokens, 1)
+function BudgetCard({
+  title,
+  label,
+  daily,
+  used,
+}: {
+  title: string
+  label: string
+  /** null: no limit is set. 0: turned off. */
+  daily: number | null
+  used: number
+}) {
+  const share = daily === null ? 0 : daily === 0 ? 1 : Math.min(used / daily, 1)
   return (
     <Card size="sm">
       <CardHeader>
-        <CardDescription>Guest budget today</CardDescription>
+        <CardDescription>{title}</CardDescription>
         <CardTitle className="text-xl tabular-nums">
-          {budget.daily_tokens === 0 ? "Off" : percent(share)}
+          {daily === null ? "No limit" : daily === 0 ? "Off" : percent(share)}
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-2 text-xs text-muted-foreground">
-        <div
-          role="progressbar"
-          aria-label="Guest token budget used today"
-          aria-valuemin={0}
-          aria-valuemax={budget.daily_tokens}
-          aria-valuenow={Math.min(budget.used_today, budget.daily_tokens)}
-          className="h-2 overflow-hidden rounded-full bg-muted"
-        >
+        {daily !== null && (
           <div
-            className="h-full rounded-full bg-primary"
-            style={{ width: `${share * 100}%` }}
-          />
-        </div>
-        {numbers.format(budget.used_today)} of{" "}
-        {numbers.format(budget.daily_tokens)} tokens
+            role="progressbar"
+            aria-label={label}
+            aria-valuemin={0}
+            aria-valuemax={daily}
+            aria-valuenow={Math.min(used, daily)}
+            className="h-2 overflow-hidden rounded-full bg-muted"
+          >
+            <div
+              className="h-full rounded-full bg-primary"
+              style={{ width: `${share * 100}%` }}
+            />
+          </div>
+        )}
+        {daily === null
+          ? `${numbers.format(used)} tokens used today`
+          : `${numbers.format(used)} of ${numbers.format(daily)} tokens`}
       </CardContent>
     </Card>
   )

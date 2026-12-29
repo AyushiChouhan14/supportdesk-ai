@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test"
 
-import { json, mockSession } from "./helpers"
+import { expectAccessible, json, mockSession } from "./helpers"
 
 const LIST = /\/api\/tickets\?/
 const ASSIGNEES = /\/api\/tickets\/assignees$/
@@ -197,6 +197,7 @@ test.describe("ticket queue", () => {
     await expect(p).toHaveURL(/priority=urgent&assignee=me$/)
     await p.getByLabel("Category").selectOption("delivery")
     await expect(p.getByText("No tickets match these filters")).toBeVisible()
+    await expectAccessible(p)
     const last = Object.fromEntries(queries.at(-1) ?? [])
     expect(last).toMatchObject({
       priority: "urgent",
@@ -284,6 +285,7 @@ test.describe("ticket queue", () => {
     await p.goto("/agent")
     await expect(p.getByText("Loading tickets…")).toBeVisible()
     await expect(p.getByText("Couldn't load tickets")).toBeVisible()
+    await expectAccessible(p)
     fail = false
     await p.getByRole("button", { name: "Try again" }).click()
     await expect(p.getByTestId("ticket-row")).toHaveCount(1)
@@ -326,6 +328,7 @@ test.describe("ticket detail", () => {
       "AI-suggested reply"
     )
     await expect(replyBox(p)).toHaveValue(SUGGESTION)
+    await expectAccessible(p)
 
     // Editing and waiting never sends anything.
     await replyBox(p).fill(`${SUGGESTION} It should reach you by Friday.`)
@@ -514,7 +517,9 @@ test.describe("ticket detail", () => {
 })
 
 for (const path of ["/agent", "/agent/tickets/tk-1"]) {
-  test(`${path} does not overflow horizontally`, async ({ page: p }) => {
+  test(`${path} fits a phone and passes accessibility checks`, async ({
+    page: p,
+  }) => {
     const long = "A very long title ".repeat(8)
     await mockInbox(p, () =>
       page([summary({ conversation_title: long, preview: "x".repeat(300) })])
@@ -534,5 +539,6 @@ for (const path of ["/agent", "/agent/tickets/tk-1"]) {
         document.documentElement.clientWidth
     )
     expect(overflow).toBeLessThanOrEqual(0)
+    await expectAccessible(p)
   })
 }

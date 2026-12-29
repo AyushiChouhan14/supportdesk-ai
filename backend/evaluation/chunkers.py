@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.documents import DocumentKind, DocumentStatus
-from app.core.storage import LocalFileStorage
+from app.core.storage import Storage
 from app.llm.embeddings import Embedder
 from app.models import Chunk, Document
 from app.repositories import documents as documents_repo
@@ -73,7 +73,7 @@ def chunk(strategy: Strategy, kind: DocumentKind, pages: list[PageText], embedde
 
 async def rechunk_tenant(
     session: AsyncSession,
-    storage: LocalFileStorage,
+    storage: Storage,
     embedder: Embedder,
     tenant_id: uuid.UUID,
     strategy: Strategy,

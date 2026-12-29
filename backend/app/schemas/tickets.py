@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.core.chat import MAX_MESSAGE_CHARS
 from app.core.roles import Role
+from app.core.text import reject_control_chars
 from app.core.tickets import (
     SuggestionStatus,
     TicketCategory,
@@ -100,7 +101,7 @@ class TicketReplyIn(BaseModel):
     @field_validator("content")
     @classmethod
     def not_blank(cls, value: str) -> str:
-        value = value.strip()
+        value = reject_control_chars(value).strip()
         if not value:
             raise ValueError("Write a reply first")
         return value

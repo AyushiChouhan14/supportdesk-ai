@@ -119,7 +119,7 @@ export function ProductDetailView({ productId }: { productId: string }) {
               {" "}
               <Link
                 href="/orders"
-                className="rounded-sm text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                className="rounded-sm text-primary underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
               >
                 See your orders
               </Link>

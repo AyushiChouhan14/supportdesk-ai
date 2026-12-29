@@ -10,7 +10,7 @@ customer.
 
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 import anyio
@@ -18,6 +18,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.chat import MAX_MESSAGE_CHARS, Language, MessageStatus, Sender
+from app.core.errors import RateLimitedError, ServiceUnavailableError
 from app.core.tickets import (
     SuggestionStatus,
     TicketCategory,
@@ -36,10 +37,13 @@ from app.repositories import conversations
 from app.repositories import tickets as repo
 from app.services.ingestion import SessionFactory
 from app.services.language import detect_language
+from app.services.llm_budget import TokenReservation
 
 logger = logging.getLogger(__name__)
 
 SuggestionEnqueue = Callable[[uuid.UUID, uuid.UUID], None]
+# Reserves a store's tokens for one draft (llm_budget.reserve with Redis and settings bound).
+BudgetReserver = Callable[[uuid.UUID], Awaitable[TokenReservation]]
 
 TRIAGE_CUSTOMER_MESSAGES = 3
 
@@ -167,7 +171,11 @@ def _transcript(rows: Sequence[Message]) -> list[HistoryTurn]:
 
 
 async def draft_suggestion(
-    session_factory: SessionFactory, llm: LlmClient, tenant_id: uuid.UUID, ticket_id: uuid.UUID
+    session_factory: SessionFactory,
+    llm: LlmClient,
+    tenant_id: uuid.UUID,
+    ticket_id: uuid.UUID,
+    reserve: BudgetReserver | None = None,
 ) -> SuggestionStatus | None:
     """Drafts the suggested reply for a pending ticket. Returns the new status, or None if
     there was nothing to do (ticket gone, resolved or no longer pending).
@@ -204,12 +212,23 @@ async def draft_suggestion(
     stats = CallStats()
     text = ""
     try:
-        async for item in llm.stream(messages, stats):
-            if isinstance(item, str):
-                text += item
-    except LlmError as exc:
-        logger.warning("ticket suggestion failed", extra={"error_type": type(exc).__name__})
-        text = ""
+        # Over the day's budget (or Redis down): no draft; an agent can ask again later.
+        budget = await reserve(tenant_id) if reserve is not None else None
+    except (RateLimitedError, ServiceUnavailableError) as exc:
+        logger.warning("ticket suggestion skipped", extra={"reason": exc.detail})
+        budget = None
+    else:
+        try:
+            async for item in llm.stream(messages, stats):
+                if isinstance(item, str):
+                    text += item
+        except LlmError as exc:
+            logger.warning("ticket suggestion failed", extra={"error_type": type(exc).__name__})
+            text = ""
+        finally:
+            if budget is not None:
+                with anyio.CancelScope(shield=True):
+                    await budget.settle(stats.total_tokens if stats.attempts else 0)
     text = _clean_suggestion(text)
     status = SuggestionStatus.READY if text else SuggestionStatus.FAILED
     stats.finish()

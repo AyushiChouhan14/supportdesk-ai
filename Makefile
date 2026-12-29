@@ -32,7 +32,7 @@ wait-db: up
 
 dev: wait-db migrate
 	@trap 'kill 0' INT TERM; \
-	(cd backend && $(BIN)/uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) & \
+	(cd backend && $(BIN)/python -m app.server --reload --host 127.0.0.1 --port 8000) & \
 	(cd backend && $(WORKER)) & \
 	(cd frontend && npm run dev) & \
 	wait

@@ -16,6 +16,13 @@ async def list_for_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> Sequen
     return result.all()
 
 
+async def count_for_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> int:
+    value = await session.scalar(
+        select(func.count()).select_from(Document).where(Document.tenant_id == tenant_id)
+    )
+    return int(value or 0)
+
+
 async def get(
     session: AsyncSession,
     tenant_id: uuid.UUID,

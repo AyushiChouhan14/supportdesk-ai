@@ -89,6 +89,12 @@ class GuestBudgetOut(BaseModel):
     used_today: int
 
 
+class LlmBudgetOut(BaseModel):
+    # The store's daily LLM token budget (LLM_DAILY_TOKEN_BUDGET_PER_STORE); None: no limit.
+    daily_tokens: int | None
+    used_today: int
+
+
 class DayOut(BaseModel):
     date: date
     questions: int
@@ -112,4 +118,5 @@ class MetricsOut(BaseModel):
     feedback: FeedbackOut
     requests: RequestsOut
     guest_budget: GuestBudgetOut
+    llm_budget: LlmBudgetOut
     daily: list[DayOut]

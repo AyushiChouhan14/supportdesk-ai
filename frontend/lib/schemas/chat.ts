@@ -5,6 +5,16 @@ import { messageActionSchema, proposalSchema } from "@/lib/schemas/actions"
 /** Mirrors the server's limit (app/core/chat.py). */
 export const MAX_MESSAGE_CHARS = 2000
 
+const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g
+
+/**
+ * Text as the server accepts it (app/core/text.py refuses control characters such as
+ * NUL, which can arrive in pasted text), trimmed.
+ */
+export function cleanMessage(text: string): string {
+  return text.replace(CONTROL_CHARS, "").trim()
+}
+
 export const sourceSchema = z.object({
   number: z.number().int().positive(),
   document_id: z.string(),

@@ -4,10 +4,12 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
 
 from app.core.roles import Role
+from app.core.text import reject_control_chars
 
 SLUG_PATTERN = r"^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$"
 
 LowerTrimmed = StringConstraints(strip_whitespace=True, to_lower=True)
+NoControl = AfterValidator(reject_control_chars)
 Slug = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=SLUG_PATTERN)]
 Password = Annotated[str, Field(min_length=12, max_length=128)]
 Email = Annotated[EmailStr, AfterValidator(lambda value: value.lower())]
@@ -19,7 +21,7 @@ class StrictModel(BaseModel):
 
 class RegisterTenantRequest(StrictModel):
     tenant_name: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=2, max_length=255)
+        str, StringConstraints(strip_whitespace=True, min_length=2, max_length=255), NoControl
     ]
     tenant_slug: Slug
     email: Email
@@ -33,8 +35,8 @@ class RegisterRequest(StrictModel):
 
 
 class LoginRequest(StrictModel):
-    tenant_slug: Annotated[str, LowerTrimmed, StringConstraints(max_length=50)]
-    email: Annotated[str, LowerTrimmed, StringConstraints(max_length=255)]
+    tenant_slug: Annotated[str, LowerTrimmed, StringConstraints(max_length=50), NoControl]
+    email: Annotated[str, LowerTrimmed, StringConstraints(max_length=255), NoControl]
     password: Annotated[str, Field(min_length=1, max_length=128)]
 
 

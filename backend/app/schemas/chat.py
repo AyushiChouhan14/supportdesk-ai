@@ -12,6 +12,7 @@ from app.core.chat import (
     Rating,
     Sender,
 )
+from app.core.text import reject_control_chars
 from app.schemas.actions import MessageActionOut, ProposalOut
 
 
@@ -65,7 +66,7 @@ class SendMessageIn(BaseModel):
     @field_validator("content")
     @classmethod
     def not_blank(cls, value: str) -> str:
-        value = value.strip()
+        value = reject_control_chars(value).strip()
         if not value:
             raise ValueError("Type a message first")
         return value

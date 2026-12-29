@@ -58,6 +58,7 @@ export const metricsSchema = z.object({
     refunds_paise: count,
   }),
   guest_budget: z.object({ daily_tokens: count, used_today: count }),
+  llm_budget: z.object({ daily_tokens: count.nullable(), used_today: count }),
   daily: z.array(
     z.object({
       date: z.string(),

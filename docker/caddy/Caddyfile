@@ -1,0 +1,26 @@
+{
+	# Nothing on the network should be able to reconfigure the proxy.
+	admin off
+}
+
+# SITE_ADDRESS: your domain (Caddy then gets and renews the TLS certificate), or ":80"
+# for plain http behind a platform that terminates TLS, or for local runs.
+{$SITE_ADDRESS::80} {
+	request_body {
+		# Uploads are at most 5 MB (MAX_UPLOAD_BYTES) plus the multipart framing.
+		max_size 6MB
+	}
+
+	reverse_proxy web:3000 {
+		# The client address is the connection's, never what the client sent. Next.js
+		# passes this header to the API unchanged, and the API trusts only Next.js.
+		header_up X-Forwarded-For {remote_host}
+		# Chat replies are server-sent events; send each piece as soon as it arrives.
+		flush_interval -1
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

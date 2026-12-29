@@ -90,6 +90,8 @@ def test_filename_is_reduced_to_a_safe_base_name() -> None:
 def test_title_defaults_to_a_readable_file_stem() -> None:
     assert validate_upload("return_policy-v2.md", b"text", None).title == "Return policy v2"
     assert validate_upload("x.md", b"text", "  Size   guide ").title == "Size guide"
+    assert validate_upload("x.md", b"text", "Size\x00 guide\x1b").title == "Size guide"
+    assert validate_upload("size.md", b"text", "\x00").title == "Size"
 
 
 def test_pdf_text_is_extracted_per_page_and_blank_pdfs_fail() -> None:

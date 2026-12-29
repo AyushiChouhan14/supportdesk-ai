@@ -737,6 +737,8 @@ async def test_reject_note_is_limited(
     request_id = await pending_return(client, db_session, shop)
     response = await decide(client, shop.agent, request_id, "reject", "x" * 501)
     assert response.status_code == 422
+    response = await decide(client, shop.agent, request_id, "reject", "Worn\x00")
+    assert response.status_code == 422
 
 
 async def test_the_queue_lists_and_filters_requests(

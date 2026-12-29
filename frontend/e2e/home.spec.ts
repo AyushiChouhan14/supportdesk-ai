@@ -1,5 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test"
 
+import { expectAccessible } from "./helpers"
+
 type MockResponse = { status: number; body: unknown } | "abort"
 
 async function mockApi(page: Page, health: MockResponse, ready: MockResponse) {
@@ -103,6 +105,7 @@ test("shows an error state with retry when the API is unreachable", async ({
 
   const alert = statusCard(page).getByRole("alert")
   await expect(alert).toContainText("Could not reach the API.")
+  await expectAccessible(page)
 
   await mockApi(page, healthy, ready)
   await alert.getByRole("button", { name: "Retry" }).click()
@@ -136,7 +139,9 @@ test("theme toggle works from the keyboard", async ({ page }) => {
   ).toBeVisible()
 })
 
-test("layout does not overflow horizontally", async ({ page }) => {
+test("layout fits a phone and passes accessibility checks", async ({
+  page,
+}) => {
   await mockApi(page, healthy, ready)
   await page.goto("/")
   await expect(
@@ -149,4 +154,16 @@ test("layout does not overflow horizontally", async ({ page }) => {
       document.documentElement.clientWidth
   )
   expect(overflow).toBeLessThanOrEqual(0)
+  await expectAccessible(page)
+})
+
+test("an unknown address shows a page-not-found screen", async ({ page }) => {
+  const response = await page.goto("/no-such-page")
+  expect(response?.status()).toBe(404)
+  await expect(
+    page.getByRole("heading", { name: "Page not found" })
+  ).toBeVisible()
+  await page.getByRole("link", { name: "Back to home" }).focus()
+  await expect(page.getByRole("link", { name: "Back to home" })).toBeFocused()
+  await expectAccessible(page)
 })

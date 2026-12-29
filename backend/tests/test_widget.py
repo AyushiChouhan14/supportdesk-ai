@@ -190,6 +190,15 @@ async def test_the_body_cannot_pick_a_tenant(client: httpx.AsyncClient, world: W
     assert response.status_code == 422
 
 
+async def test_a_guest_message_with_a_nul_byte_is_refused_not_a_crash(
+    client: httpx.AsyncClient, world: WidgetWorld
+) -> None:
+    token = await guest_session(client, world.tenant)
+    conversation = await guest_conversation(client, token)
+    response, _ = await ask(client, token, conversation, "Can I return innerwear?\x00")
+    assert response.status_code == 422
+
+
 # --- Guest tokens and access tokens don't mix ---------------------------------------------
 
 

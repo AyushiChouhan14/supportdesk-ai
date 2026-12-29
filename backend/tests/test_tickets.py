@@ -663,6 +663,7 @@ async def test_ticket_updates_are_validated(
     [
         {"version": 1, "content": "   "},
         {"version": 1, "content": "x" * 2001},
+        {"version": 1, "content": "Hello\x00"},
         {"content": "Hello"},
         {"version": 1, "content": "Hello", "author_id": str(uuid.uuid4())},
         {"version": 1, "content": "Hello", "tenant_id": str(uuid.uuid4())},

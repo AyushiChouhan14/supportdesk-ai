@@ -7,7 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.client_ip import resolve_client_ip
+from app.core.client_ip import limit_bucket, resolve_client_ip
 from app.core.config import Settings, get_settings
 from app.core.errors import AuthenticationError, PermissionDeniedError
 from app.core.redis import get_redis
@@ -18,12 +18,13 @@ from app.core.security import (
     decode_access_token,
     decode_guest_token,
 )
-from app.core.storage import LocalFileStorage, get_storage
+from app.core.storage import Storage, get_storage
 from app.db.session import SessionLocal, get_db
 from app.llm.client import LlmClient, get_llm_client
 from app.llm.embeddings import get_embedder
 from app.models import User
 from app.repositories import tenants, users
+from app.services import rate_limit
 from app.services.chat import EmbedderFactory
 from app.services.documents import Enqueue
 from app.services.ingestion import SessionFactory
@@ -91,17 +92,26 @@ def require_roles(*roles: Role) -> Callable[[User], Awaitable[User]]:
 
 
 def get_client_ip(request: Request, settings: AppSettings) -> str:
-    return resolve_client_ip(
-        request.client.host if request.client else None,
-        request.headers.getlist("x-forwarded-for"),
-        settings.trusted_proxy_networks,
+    """The client for per-IP limits (an IPv6 client counts as its /64)."""
+    return limit_bucket(
+        resolve_client_ip(
+            request.client.host if request.client else None,
+            request.headers.getlist("x-forwarded-for"),
+            settings.trusted_proxy_networks,
+        )
     )
 
 
 ClientIp = Annotated[str, Depends(get_client_ip)]
 
 
-def get_document_storage(settings: AppSettings) -> LocalFileStorage:
+async def limit_api_requests(
+    redis: RedisClient, settings: AppSettings, client_ip: ClientIp
+) -> None:
+    await rate_limit.check_api_request_allowed(redis, settings, client_ip=client_ip)
+
+
+def get_document_storage(settings: AppSettings) -> Storage:
     return get_storage(settings)
 
 
@@ -130,7 +140,7 @@ def get_suggestion_enqueuer() -> SuggestionEnqueue:
     return enqueue_suggestion
 
 
-DocumentStorage = Annotated[LocalFileStorage, Depends(get_document_storage)]
+DocumentStorage = Annotated[Storage, Depends(get_document_storage)]
 IngestionEnqueuer = Annotated[Enqueue, Depends(get_ingestion_enqueuer)]
 SuggestionEnqueuer = Annotated[SuggestionEnqueue, Depends(get_suggestion_enqueuer)]
 SessionFactoryDep = Annotated[SessionFactory, Depends(get_session_factory)]

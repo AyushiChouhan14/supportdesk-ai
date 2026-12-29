@@ -45,7 +45,7 @@ from app.llm.providers import ChatMessage, LlmError, ToolCall, ToolCalls, ToolCh
 from app.models import Conversation, LlmUsage, Message, Tenant, User
 from app.repositories import conversations
 from app.schemas.chat import MessageOut, SourceOut
-from app.services import retrieval
+from app.services import llm_budget, retrieval
 from app.services.conversations import CONVERSATION_NOT_FOUND, message_out
 from app.services.grounding import (
     DOCUMENT_ORDER_TRIGGER,
@@ -56,6 +56,7 @@ from app.services.grounding import (
 from app.services.ingestion import SessionFactory
 from app.services.intent import asks_to_skip_approval, is_follow_up, is_order_question
 from app.services.language import detect_language, small_talk
+from app.services.llm_budget import TokenReservation
 from app.services.order_tools import (
     MAX_TOOL_CALLS_PER_MESSAGE,
     TOOL_SPECS,
@@ -80,11 +81,7 @@ from app.services.reply_guard import (
 )
 from app.services.retrieval import Retrieval, RetrievedChunk
 from app.services.ticket_intake import SuggestionEnqueue, hand_to_worker, open_ticket
-from app.services.widget_limits import (
-    GuestBudget,
-    check_guest_message_allowed,
-    reserve_guest_budget,
-)
+from app.services.widget_limits import check_guest_message_allowed, reserve_guest_budget
 
 logger = logging.getLogger(__name__)
 
@@ -271,8 +268,8 @@ class Turn:
     history: list[HistoryTurn]
     lock: ReplyLock
     guest_id: uuid.UUID | None = None
-    # Guests only: the tokens reserved for this reply from the store's daily guest budget.
-    budget: GuestBudget | None = None
+    # The tokens reserved for this reply from the daily budgets (llm_budget).
+    budget: TokenReservation | None = None
 
     @property
     def guest(self) -> bool:
@@ -284,8 +281,8 @@ class Turn:
         return [self.question, *earlier]
 
     async def close(self) -> None:
-        """Releases the reply lock. A guest reply that never saved (the client left before
-        the stream started) keeps its whole reservation counted."""
+        """Releases the reply lock. A reply that never saved (the client left before the
+        stream started) keeps its whole reservation counted."""
         if self.budget is not None:
             await self.budget.settle(self.budget.reserved)
         await self.lock.release()
@@ -341,8 +338,8 @@ async def begin_turn(
     if conversation is None:
         raise NotFoundError(CONVERSATION_NOT_FOUND)
     await check_chat_allowed(redis, settings, tenant_id=customer.tenant_id, user_id=customer.id)
-    lock = await _acquire_lock(redis, customer.tenant_id, conversation.id)
-    return await _start(session, conversation, content, lock)
+    budget = await llm_budget.reserve(redis, settings, tenant_id=customer.tenant_id)
+    return await _start_reserved(session, redis, conversation, content, budget)
 
 
 async def begin_guest_turn(
@@ -366,8 +363,19 @@ async def begin_guest_turn(
         redis, settings, tenant_id=guest.tenant_id, client_ip=client_ip
     )
     budget = await reserve_guest_budget(redis, settings, tenant_id=guest.tenant_id)
+    return await _start_reserved(session, redis, conversation, content, budget)
+
+
+async def _start_reserved(
+    session: AsyncSession,
+    redis: Redis,
+    conversation: Conversation,
+    content: str | None,
+    budget: TokenReservation,
+) -> Turn:
+    """Takes the reply lock and starts the turn; gives the tokens back if that fails."""
     try:
-        lock = await _acquire_lock(redis, guest.tenant_id, conversation.id)
+        lock = await _acquire_lock(redis, conversation.tenant_id, conversation.id)
         turn = await _start(session, conversation, content, lock)
     except BaseException:
         with anyio.CancelScope(shield=True):

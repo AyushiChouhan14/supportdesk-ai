@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 
-import { gate, json, mockSession } from "./helpers"
+import { expectAccessible, gate, json, mockSession } from "./helpers"
 
 const PRODUCTS_LIST = /\/api\/products(\?.*)?$/
 const PRODUCT_DETAIL = /\/api\/products\/[^/?]+$/
@@ -197,6 +197,7 @@ test.describe("product grid", () => {
     pending.release()
     const alert = page.getByRole("main").getByRole("alert")
     await expect(alert).toContainText("Couldn't load products")
+    await expectAccessible(page)
     fail = false
     await alert.getByRole("button", { name: "Try again" }).click()
     await expect(page.getByRole("link", { name: /Product 01/ })).toBeVisible()
@@ -207,6 +208,7 @@ test.describe("product grid", () => {
     await mockProducts(page, 0)
     await page.goto("/products")
     await expect(page.getByText("No products yet")).toBeVisible()
+    await expectAccessible(page)
   })
 
   test("agents can browse products from their navigation", async ({ page }) => {
@@ -345,6 +347,7 @@ test.describe("my orders", () => {
     await page.route(ORDERS_LIST, (route) => json(route, 200, []))
     await page.goto("/orders")
     await expect(page.getByText("No orders yet")).toBeVisible()
+    await expectAccessible(page)
     await expect(
       page.getByRole("link", { name: "Browse products" })
     ).toHaveAttribute("href", "/products")
@@ -402,7 +405,9 @@ test.describe("my orders", () => {
 })
 
 for (const path of ["/products", "/products/p-1", "/orders", "/orders/o-1"]) {
-  test(`${path} does not overflow horizontally`, async ({ page }) => {
+  test(`${path} fits a phone and passes accessibility checks`, async ({
+    page,
+  }) => {
     await mockSession(page, "customer")
     await mockProducts(page, 30)
     await page.route(PRODUCT_DETAIL, (route) => json(route, 200, productDetail))
@@ -417,5 +422,6 @@ for (const path of ["/products", "/products/p-1", "/orders", "/orders/o-1"]) {
         document.documentElement.clientWidth
     )
     expect(overflow).toBeLessThanOrEqual(0)
+    await expectAccessible(page)
   })
 }

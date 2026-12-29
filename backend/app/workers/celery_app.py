@@ -1,6 +1,7 @@
 from typing import Any
 
 from celery import Celery
+from celery.schedules import crontab
 from celery.signals import setup_logging
 
 from app.core.config import get_settings
@@ -9,6 +10,7 @@ from app.core.logging import configure_logging
 settings = get_settings()
 
 DOCUMENTS_QUEUE = "documents"
+DEMO_RESET_TASK = "supportdesk.demo.reset"
 
 celery_app = Celery(
     "supportdesk",
@@ -28,6 +30,11 @@ celery_app.conf.update(
     # Its own queue, so it can be scaled separately and never blocks quick tasks.
     task_routes={"supportdesk.documents.ingest": {"queue": DOCUMENTS_QUEUE}},
 )
+if settings.demo_mode:
+    # 03:00 India time, when the demo is quietest. Run `celery beat` to send it.
+    celery_app.conf.beat_schedule = {
+        "reset-demo-data": {"task": DEMO_RESET_TASK, "schedule": crontab(hour=21, minute=30)}
+    }
 
 
 @setup_logging.connect

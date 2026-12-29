@@ -4,6 +4,9 @@
 (``TRUSTED_PROXY_IPS``); otherwise anyone could send a new address with every request
 and dodge per-IP limits. Behind trusted proxies, the client is the right-most address in
 the chain that isn't one of them: entries to its left were written by the client.
+
+uvicorn's proxy-header handling must stay off (app.server), or it rewrites the connecting
+address from the header before this code runs.
 """
 
 from collections.abc import Sequence
@@ -11,12 +14,19 @@ from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_add
 
 Network = IPv4Network | IPv6Network
 
+# One IPv6 subscriber usually gets a whole /64, so each address in it isn't a new client.
+IPV6_LIMIT_PREFIX = 64
+
 
 def _parse(raw: str) -> IPv4Address | IPv6Address | None:
     try:
-        return ip_address(raw.strip())
+        address = ip_address(raw.strip())
     except ValueError:
         return None
+    # Node (Next.js) writes IPv4 peers as ::ffff:a.b.c.d on a dual-stack socket.
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
 
 
 def _trusted(address: IPv4Address | IPv6Address, networks: Sequence[Network]) -> bool:
@@ -43,3 +53,11 @@ def resolve_client_ip(
         if not _trusted(address, trusted):
             break
     return str(client)
+
+
+def limit_bucket(client_ip: str) -> str:
+    """What per-IP limits count: the address itself, or its /64 for IPv6."""
+    address = _parse(client_ip)
+    if isinstance(address, IPv6Address):
+        return str(IPv6Network((address, IPV6_LIMIT_PREFIX), strict=False))
+    return client_ip

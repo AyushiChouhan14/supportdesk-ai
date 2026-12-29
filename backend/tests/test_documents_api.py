@@ -1,6 +1,7 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import boto3
 import httpx
 import pytest
 from sqlalchemy import func, select, update
@@ -10,16 +11,20 @@ from tests.documents_helpers import (
     encrypted_pdf,
     make_document,
     make_pdf,
+    session_factory_for,
     upload_storage,
 )
 from tests.helpers import access_token_for, bearer, make_tenant, make_user
+from tests.s3_helpers import BUCKET, s3_endpoint, s3_settings, s3_storage_for  # noqa: F401
 
-from app.api.deps import get_ingestion_enqueuer
+from app.api.deps import get_document_storage, get_ingestion_enqueuer
 from app.core.documents import MAX_UPLOAD_BYTES, DocumentStatus
 from app.core.roles import Role
+from app.core.storage import S3Storage, get_storage
 from app.llm.embeddings import FakeEmbedder
 from app.main import app
 from app.models import Chunk, Document, Tenant
+from app.services.ingestion import ingest_document
 
 
 async def tenant_with_staff(session: AsyncSession, slug: str) -> Tenant:
@@ -271,6 +276,57 @@ async def test_upload_is_marked_failed_when_the_queue_is_down(client, db_session
     document = response.json()["document"]
     assert document["status"] == "failed"
     assert "Retry" in document["error"]
+
+
+async def test_with_s3_storage_a_worker_on_another_host_ingests_the_upload(
+    client,
+    db_session,
+    enqueued,
+    s3_endpoint,  # noqa: F811
+) -> None:
+    tenant = await tenant_with_staff(db_session, "acme")
+    api_storage = s3_storage_for(s3_settings(s3_endpoint, s3_key_prefix="api-test/"))
+    app.dependency_overrides[get_document_storage] = lambda: api_storage
+
+    response = await upload(client, await headers(client, "acme"))
+    assert response.status_code == 201, response.text
+    document = await db_session.get(Document, uuid.UUID(response.json()["document"]["id"]))
+    assert enqueued == [(tenant.id, document.id)]
+
+    # A new process with no shared disk: its own S3 client, the same bucket and settings.
+    worker_storage = S3Storage(
+        boto3.client(
+            "s3",
+            endpoint_url=s3_endpoint,
+            region_name="us-east-1",
+            aws_access_key_id="test",
+            aws_secret_access_key="test",
+        ),
+        BUCKET,
+        "api-test/",
+    )
+    result = await ingest_document(
+        session_factory_for(db_session), worker_storage, FakeEmbedder(), tenant.id, document.id
+    )
+    assert result.outcome == "ready" and result.chunk_count > 0
+
+    deleted = await client.delete(
+        f"/documents/{document.id}", headers=await headers(client, "acme")
+    )
+    assert deleted.status_code == 204
+    assert not worker_storage.exists(document.storage_key)
+
+
+async def test_an_upload_is_refused_with_503_when_storage_is_down(client, db_session) -> None:
+    await tenant_with_staff(db_session, "acme")
+    down = get_storage(s3_settings("http://127.0.0.1:9", s3_region="eu-west-2"))
+    app.dependency_overrides[get_document_storage] = lambda: down
+
+    response = await upload(client, await headers(client, "acme"))
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Uploads are temporarily unavailable. Try again."
+    assert await db_session.scalar(select(func.count()).select_from(Document)) == 0
 
 
 async def test_delete_removes_row_chunks_and_file(client, db_session) -> None:

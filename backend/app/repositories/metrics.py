@@ -214,6 +214,13 @@ async def guest_tokens(session: AsyncSession, window: Window) -> int:
     return int(value or 0)
 
 
+async def all_tokens(session: AsyncSession, window: Window) -> int:
+    value = await session.scalar(
+        select(func.coalesce(func.sum(LlmUsage.tokens), 0)).where(*_usage(window))
+    )
+    return int(value or 0)
+
+
 async def feedback(session: AsyncSession, window: Window) -> tuple[int, int]:
     row = (
         await session.execute(
